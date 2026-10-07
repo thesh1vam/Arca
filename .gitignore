@@ -5,6 +5,8 @@ node_modules/
 dist/
 dist-ssr/
 .cloudflare/
+.next/
+.open-next/
 
 # Wrangler & Cloudflare local state
 .wrangler/

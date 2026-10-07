@@ -1,16 +1,16 @@
 # Arca — “Systems, by design.”
 
-Arca is a production-ready RAG-powered system design visualizer built to model, visualize, and reason about complex distributed software architectures with precision.
+Arca is a production-first RAG system-design visualizer built to model, visualize, and reason about complex distributed software architectures with precision.
 
 ---
 
 ## Current Stack
 
-- **Runtime & Edge Backend**: [Cloudflare Workers](https://developers.cloudflare.com/workers/) (`workerd` runtime)
+- **Application Framework**: [Next.js 15 (App Router)](https://nextjs.org/)
 - **Frontend Framework**: [React 19](https://react.dev/)
-- **Build Tooling & Dev Server**: [Vite 8](https://vite.dev/)
-- **Integration Plugin**: [`@cloudflare/vite-plugin`](https://developers.cloudflare.com/workers/vite-plugin/)
-- **Deployment & CLI**: [Wrangler 4](https://developers.cloudflare.com/workers/wrangler/)
+- **Runtime & Edge Deployment**: [Cloudflare Workers](https://developers.cloudflare.com/workers/) via [@opennextjs/cloudflare](https://opennext.js.org/cloudflare)
+- **Deployment CLI**: [Wrangler 4](https://developers.cloudflare.com/workers/wrangler/)
+- **Styling**: [Tailwind CSS 3](https://tailwindcss.com/) / PostCSS
 - **Language**: [TypeScript](https://www.typescriptlang.org/) (Strict mode)
 - **Linter**: [Oxlint](https://oxc.rs/)
 
@@ -18,14 +18,15 @@ Arca is a production-ready RAG-powered system design visualizer built to model, 
 
 ## Project Status
 
-**Phase 1: Initial Foundation (Active)**
+**Phase 1: Next.js Foundation & Canonical 16:9 Stitch UI**
 
-- Initialized production foundation with React, Vite, TypeScript, and Cloudflare Workers.
-- Wrangler configured via `wrangler.jsonc` supporting Cloudflare Workers with Static Assets (`assets` configuration with SPA fallback).
-- Edge Worker backend entry point at `src/worker/index.ts` handling API routing with selective Worker interception (`/api/*`).
+- Migrated to Next.js App Router (`app/layout.tsx`, `app/page.tsx`, `app/api/health/route.ts`).
+- Server Components by default; `"use client"` applied strictly where interactive state machines/listeners are required (`ArcaApp`, `ArcaHome`, `AppShell`).
+- Canonical 1440×810 Stitch design canvas implemented with dynamic `16:9` uniform scaling using React `useSyncExternalStore`, adapting smoothly to any viewport without distortion, cropping, or scrollbars.
+- Implemented Google Stitch onboarding flow (Screens 1, 2, 3) and Arca Home screen with full visual fidelity, typography, architectural SVGs, and keyboard navigation.
+- Cloudflare deployment configured via OpenNext Cloudflare adapter and `wrangler.jsonc`.
 - Live health endpoint implemented: `GET /api/health` returning `{ "status": "ok", "service": "arca" }`.
-- Frontend maintained as a minimal technical scaffold placeholder awaiting UI design from Google Stitch.
-- Strict type-checking, production bundling, and dry-run deployment validations passing.
+- Strict type-checking, linting, Next.js production build, OpenNext worker bundling, and Wrangler dry-run validations passing.
 
 ---
 
@@ -44,35 +45,43 @@ npm install
 
 ### Local Development
 
-Start the local Vite development server powered by Cloudflare's `workerd` runtime:
+Start the local Next.js development server on port 3000:
 
 ```bash
 npm run dev
 ```
 
 The application will be accessible at:
-- Frontend: `http://localhost:5173/`
-- Health Endpoint: `http://localhost:5173/api/health`
+- Frontend: `http://localhost:3000/`
+- Health Endpoint: `http://localhost:3000/api/health`
 
 ### Type Checking & Linting
 
 ```bash
-# Type check both frontend and worker configurations
+# Type check application and API routes
 npm run typecheck
 
 # Lint codebase with Oxlint
 npm run lint
 ```
 
-### Production Build & Preview
+### Production Build
 
-Build the client assets and Worker bundle:
+Build the Next.js application:
 
 ```bash
 npm run build
 ```
 
-Preview the production build locally inside the `workerd` runtime:
+Build the OpenNext Cloudflare Worker bundle:
+
+```bash
+npm run build:worker
+```
+
+### Production-like Local Testing
+
+Preview the built application locally inside Cloudflare Workers (`workerd`) via OpenNext / Wrangler:
 
 ```bash
 npm run preview
@@ -80,7 +89,7 @@ npm run preview
 
 ### Cloudflare Deployment
 
-Deploy the project to Cloudflare Workers with static assets:
+Deploy the project to Cloudflare Workers via OpenNext:
 
 ```bash
 npm run deploy
@@ -97,19 +106,29 @@ npm run deploy
 
 ```
 Arca
-├── dist/                     # Production build artifacts
-│   ├── arca/                 # Worker bundle & generated config
-│   └── client/               # Vite static SPA assets
-├── src/
-│   ├── worker/
-│   │   └── index.ts          # Cloudflare Worker entry point (/api/health)
-│   ├── App.tsx               # Minimal technical placeholder
-│   └── main.tsx              # React DOM mounting
-├── public/                   # Static public assets
-├── wrangler.jsonc            # Cloudflare Workers & static assets configuration
-├── vite.config.ts            # Vite configuration with React & Cloudflare plugins
-├── tsconfig.json             # Root TypeScript project references
-├── tsconfig.app.json         # Client-side TypeScript configuration
-├── tsconfig.node.json        # Tooling TypeScript configuration
-└── worker-configuration.d.ts # Generated Cloudflare runtime & environment types
+├── app/
+│   ├── api/
+│   │   └── health/
+│   │       └── route.ts      # Cloudflare Worker / Next.js edge route handler (/api/health)
+│   ├── globals.css           # Tailwind base styles and Stitch design tokens
+│   ├── layout.tsx            # Root Server Component layout (metadata, fonts)
+│   └── page.tsx              # Root Server Component page (renders ArcaApp)
+├── components/
+│   ├── AppShell.tsx          # 1440×810 canonical 16:9 canvas with responsive scaling
+│   ├── ArcaApp.tsx           # Application controller (onboarding state machine & keyboard nav)
+│   ├── ArcaHome.tsx          # Arca Home / New Design prompt interface & example chips
+│   ├── Footer.tsx            # Stitch status bar and coordinate footer
+│   ├── OnboardingScreen1.tsx # Onboarding Screen 1 (Diagnosis)
+│   ├── OnboardingScreen2.tsx # Onboarding Screen 2 (Solution)
+│   ├── OnboardingScreen3.tsx # Onboarding Screen 3 (Platform)
+│   ├── PrimaryButton.tsx     # Editorial action button with arrow icon
+│   └── TopNavBar.tsx         # Brand header with step counter & skip action
+├── public/
+│   └── favicon.svg           # Static favicon asset
+├── open-next.config.ts       # OpenNext Cloudflare adapter configuration
+├── next.config.mjs           # Next.js configuration with OpenNext Cloudflare dev init
+├── wrangler.jsonc            # Cloudflare Workers & OpenNext static assets configuration
+├── tsconfig.json             # Root Next.js TypeScript configuration
+├── global.d.ts               # Ambient asset and CSS declarations
+└── worker-configuration.d.ts # Cloudflare runtime & environment type definitions
 ```
