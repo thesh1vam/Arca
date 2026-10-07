@@ -4,27 +4,30 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "typecheck": "tsc -b",
+    "dev": "next dev",
+    "build": "next build",
+    "build:worker": "opennextjs-cloudflare build",
+    "preview": "opennextjs-cloudflare preview",
+    "typecheck": "tsc --noEmit",
     "lint": "oxlint",
-    "preview": "vite preview",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "opennextjs-cloudflare deploy"
   },
   "dependencies": {
+    "next": "15.5.27",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.62.5",
     "@cloudflare/workers-types": "^5.20261005.1",
+    "@opennextjs/cloudflare": "^1.20.9",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
-    "@vitejs/plugin-react": "^6.1.1",
+    "autoprefixer": "^10.6.1",
     "oxlint": "^1.81.0",
+    "postcss": "^8.5.29",
+    "tailwindcss": "^3.4.19",
     "typescript": "~6.0.2",
-    "vite": "^8.3.0",
     "wrangler": "^4.147.0"
   }
 }
