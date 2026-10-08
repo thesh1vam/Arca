@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-interface AppShellProps {
+export interface AppShellProps {
   children: ReactNode
 }
 
