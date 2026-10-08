@@ -1,8 +1,7 @@
-import { TopNavBar } from './TopNavBar'
-import { Footer } from './Footer'
-import { PrimaryButton } from './PrimaryButton'
+import { TopNavBar, Footer } from '@/components/shell'
+import { PrimaryButton } from '@/components/shared'
 
-interface OnboardingScreen3Props {
+export interface OnboardingScreen3Props {
   onContinue: () => void
   onBack: () => void
   onSkip: () => void
@@ -18,7 +17,7 @@ export function OnboardingScreen3({
       <TopNavBar step={3} totalSteps={3} onSkip={onSkip} />
 
       {/* Center Canvas: Architectural 12-Column Grid Split */}
-      <div className="flex-1 grid grid-cols-12 relative overflow-hidden bg-surface">
+      <div className="flex-1 grid grid-cols-12 relative overflow-hidden bg-surface min-h-0">
         {/* CAD Structural Calibration Nodes */}
         <div className="absolute top-0 left-[48px] w-2 h-2 text-outline-variant font-label-sm select-none pointer-events-none -translate-x-1/2 -translate-y-1/2 flex items-center justify-center">
           +
@@ -34,7 +33,7 @@ export function OnboardingScreen3({
         </div>
 
         {/* LEFT COLUMN: Editorial Briefing & Intent (5 Cols) */}
-        <section className="col-span-5 border-r border-outline-variant flex flex-col justify-between p-margin relative z-10 bg-surface">
+        <section className="col-span-5 border-r border-outline-variant flex flex-col justify-between p-[clamp(1.5rem,4vh,3rem)] pr-[clamp(1.5rem,4vw,4rem)] relative z-10 bg-surface min-h-0">
           {/* Header Matrix Identity Tag */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -49,16 +48,16 @@ export function OnboardingScreen3({
           </div>
 
           {/* Headline & Precise Supporting Brief */}
-          <div className="flex flex-col gap-space-lg max-w-[460px]">
-            <h1 className="font-headline-lg text-headline-lg text-on-surface tracking-tight leading-[1.12]">
+          <div className="flex flex-col gap-[clamp(1rem,2.5vh,1.5rem)] my-auto max-w-[460px]">
+            <h1 className="font-headline-lg text-[clamp(1.75rem,2.4vw,2.25rem)] text-on-surface tracking-tight leading-[1.12]">
               Turn ideas into clear system architectures.
             </h1>
-            <p className="font-body-lg text-body-lg text-secondary leading-[1.55]">
+            <p className="font-body-lg text-[clamp(0.875rem,1.1vw,1.125rem)] text-secondary leading-[1.55]">
               Start with an idea, and Arca turns it into a clear, connected architecture.
             </p>
 
             {/* Micro Specification Nodes */}
-            <div className="mt-space-md pt-space-md border-t border-outline-variant flex flex-col gap-2">
+            <div className="mt-2 md:mt-space-md pt-2 md:pt-space-md border-t border-outline-variant flex flex-col gap-2">
               <div className="flex items-center justify-between font-label-sm text-label-sm">
                 <span className="text-secondary uppercase">INPUT TYPE</span>
                 <span className="text-on-surface font-label-md">NATURAL THOUGHT // REQ_SPEC</span>
@@ -75,7 +74,7 @@ export function OnboardingScreen3({
           </div>
 
           {/* Primary Action Area */}
-          <div className="pt-space-lg flex items-center justify-between">
+          <div className="pt-4 md:pt-space-lg flex items-center justify-between shrink-0">
             <div className="flex items-center space-x-3">
               <button
                 type="button"
@@ -96,7 +95,7 @@ export function OnboardingScreen3({
 
         {/* RIGHT COLUMN: Abstract CAD Graphic Art (7 Cols) */}
         <section
-          className="col-span-7 relative bg-surface-container-lowest flex items-center justify-center p-0 overflow-hidden"
+          className="col-span-7 relative bg-surface-container-lowest flex items-center justify-center p-0 overflow-hidden min-h-0"
           style={{
             background:
               'radial-gradient(circle at 35% 50%, rgba(216, 90, 56, 0.04) 0%, rgba(15, 14, 13, 0) 65%), rgb(15, 14, 13)',
@@ -129,9 +128,9 @@ export function OnboardingScreen3({
           </span>
 
           {/* Structural Vector Architectural Graphic: IDEA -> ARCHITECTURE */}
-          <div className="w-full h-full flex items-center justify-center relative p-8">
+          <div className="w-full h-full flex items-center justify-center relative p-4 md:p-6 lg:p-8 min-h-0">
             <svg
-              className="w-full h-full max-w-[720px] max-h-[580px] overflow-visible"
+              className="w-full h-full max-w-[720px] max-h-[580px] object-contain overflow-visible"
               fill="none"
               viewBox="0 0 760 600"
               xmlns="http://www.w3.org/2000/svg"

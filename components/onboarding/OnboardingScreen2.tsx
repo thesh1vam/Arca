@@ -1,8 +1,7 @@
-import { TopNavBar } from './TopNavBar'
-import { Footer } from './Footer'
-import { PrimaryButton } from './PrimaryButton'
+import { TopNavBar, Footer } from '@/components/shell'
+import { PrimaryButton } from '@/components/shared'
 
-interface OnboardingScreen2Props {
+export interface OnboardingScreen2Props {
   onContinue: () => void
   onBack: () => void
   onSkip: () => void
@@ -18,7 +17,7 @@ export function OnboardingScreen2({
       <TopNavBar step={2} totalSteps={3} onSkip={onSkip} />
 
       {/* Main Canvas Content: 12-Column Division */}
-      <div className="w-full flex-1 grid grid-cols-12 relative overflow-hidden">
+      <div className="w-full flex-1 grid grid-cols-12 relative overflow-hidden min-h-0">
         {/* Architectural Grid Markings (Subtle CAD Crosshairs) */}
         <div className="absolute top-0 left-5/12 -translate-x-1/2 -translate-y-1/2 text-outline-variant font-label-sm select-none pointer-events-none z-10">
           +
@@ -28,7 +27,7 @@ export function OnboardingScreen2({
         </div>
 
         {/* Left Column: Editorial Content (5 Columns) */}
-        <section className="col-span-5 border-r border-outline-variant flex flex-col justify-between p-margin relative z-10 bg-surface">
+        <section className="col-span-5 border-r border-outline-variant flex flex-col justify-between p-[clamp(1.5rem,4vh,3rem)] pr-[clamp(1.5rem,4vw,4rem)] relative z-10 bg-surface min-h-0">
           {/* Section Header Index */}
           <div className="flex items-center justify-between">
             <span className="font-label-sm text-label-sm text-secondary uppercase tracking-widest">
@@ -40,14 +39,14 @@ export function OnboardingScreen2({
           </div>
 
           {/* Headline & Brief Anchor */}
-          <div className="space-y-6 my-auto max-w-[460px]">
-            <h1 className="font-headline-lg text-headline-lg text-on-surface tracking-tight">
+          <div className="space-y-[clamp(1rem,2.5vh,1.5rem)] my-auto max-w-[460px]">
+            <h1 className="font-headline-lg text-[clamp(1.75rem,2.4vw,2.25rem)] text-on-surface tracking-tight">
               Think clearly. Design better systems, faster.
             </h1>
-            <p className="font-body-md text-body-md text-secondary leading-relaxed">
+            <p className="font-body-md text-[clamp(0.875rem,1.1vw,1rem)] text-secondary leading-relaxed">
               Arca brings structure to your thinking, helping you reason through architecture with clarity.
             </p>
-            <div className="pt-4 flex items-center space-x-4">
+            <div className="pt-2 md:pt-4 flex items-center space-x-4">
               <div className="flex items-center space-x-2 border border-outline-variant px-3 py-1.5 bg-surface-container-low">
                 <span className="w-1.5 h-1.5 bg-primary"></span>
                 <span className="font-label-sm text-label-sm text-secondary">
@@ -64,7 +63,7 @@ export function OnboardingScreen2({
           </div>
 
           {/* Primary Action */}
-          <div className="pt-6 border-t border-outline-variant flex items-center justify-between">
+          <div className="pt-4 md:pt-6 border-t border-outline-variant flex items-center justify-between shrink-0">
             <div className="flex items-center space-x-3">
               <button
                 type="button"
@@ -84,7 +83,7 @@ export function OnboardingScreen2({
         </section>
 
         {/* Right Column: Abstract Geometric Composition (7 Columns) */}
-        <section className="col-span-7 bg-surface-container-lowest relative flex items-center justify-center overflow-hidden p-space-xl">
+        <section className="col-span-7 bg-surface-container-lowest relative flex items-center justify-center overflow-hidden p-4 md:p-6 lg:p-space-xl min-h-0">
           {/* Subtle CAD Background Lines */}
           <div className="absolute inset-0 pointer-events-none opacity-20">
             <div
@@ -99,7 +98,7 @@ export function OnboardingScreen2({
 
           {/* System Matrix Container */}
           <div
-            className="relative w-full h-full max-h-[580px] border border-outline-variant bg-surface p-8 flex flex-col justify-between shadow-2xl"
+            className="relative w-full h-full max-h-[580px] border border-outline-variant bg-surface p-4 md:p-6 lg:p-8 flex flex-col justify-between shadow-2xl min-h-0"
             style={{
               backgroundImage:
                 'radial-gradient(circle at 72% 50%, rgba(216, 90, 56, 0.035) 0%, rgba(20, 19, 18, 0) 65%)',
@@ -119,9 +118,9 @@ export function OnboardingScreen2({
             </div>
 
             {/* Vector Visual: Chaos resolving into Orthogonal Matrix */}
-            <div className="relative w-full flex-1 my-4 flex items-center justify-center">
+            <div className="relative w-full flex-1 my-2 md:my-4 flex items-center justify-center min-h-0">
               <svg
-                className="w-full h-full max-h-[420px]"
+                className="w-full h-full max-h-[420px] object-contain"
                 fill="none"
                 viewBox="0 0 720 400"
                 xmlns="http://www.w3.org/2000/svg"
