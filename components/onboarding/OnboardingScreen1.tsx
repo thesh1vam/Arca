@@ -1,8 +1,7 @@
-import { TopNavBar } from './TopNavBar'
-import { Footer } from './Footer'
-import { PrimaryButton } from './PrimaryButton'
+import { TopNavBar, Footer } from '@/components/shell'
+import { PrimaryButton } from '@/components/shared'
 
-interface OnboardingScreen1Props {
+export interface OnboardingScreen1Props {
   onContinue: () => void
   onSkip: () => void
 }
@@ -15,15 +14,15 @@ export function OnboardingScreen1({ onContinue, onSkip }: OnboardingScreen1Props
       <div className="cad-cross top-[-4px] right-[-4px]"></div>
       <div className="cad-cross bottom-[-4px] left-[-4px]"></div>
       <div className="cad-cross bottom-[-4px] right-[-4px]"></div>
-      <div className="cad-cross top-14 left-[52%]"></div>
-      <div className="cad-cross bottom-8 left-[52%]"></div>
+      <div className="cad-cross top-14 left-[50%]"></div>
+      <div className="cad-cross bottom-8 left-[50%]"></div>
 
       <TopNavBar step={1} totalSteps={3} onSkip={onSkip} />
 
       {/* Canvas Central Split Body (12-Column Architectural System) */}
-      <div className="flex-1 w-full grid grid-cols-12 relative overflow-hidden">
+      <div className="flex-1 w-full grid grid-cols-12 relative overflow-hidden min-h-0">
         {/* LEFT COLUMN: Editorial Rigor & Strategic Statement (Cols 1 - 6) */}
-        <section className="col-span-6 flex flex-col justify-between p-12 pr-16 relative z-10">
+        <section className="col-span-6 flex flex-col justify-between p-[clamp(1.5rem,4vh,3rem)] pr-[clamp(1.5rem,4vw,4rem)] relative z-10 min-h-0">
           {/* Top Section Metadata Pin */}
           <div className="flex items-center space-x-3">
             <span className="font-label-sm text-label-sm text-outline tracking-widest uppercase">
@@ -33,17 +32,17 @@ export function OnboardingScreen1({ onContinue, onSkip }: OnboardingScreen1Props
           </div>
 
           {/* Primary Editorial Block */}
-          <div className="my-auto space-y-6 max-w-[500px]">
-            <h1 className="font-headline-lg text-headline-lg text-on-surface tracking-tight leading-[1.12]">
+          <div className="my-auto space-y-[clamp(1rem,2.5vh,1.5rem)] max-w-[500px]">
+            <h1 className="font-headline-lg text-[clamp(1.75rem,2.4vw,2.25rem)] text-on-surface tracking-tight leading-[1.12]">
               System design takes too much time.
             </h1>
-            <p className="font-body-md text-body-md text-secondary leading-relaxed max-w-[420px]">
+            <p className="font-body-md text-[clamp(0.875rem,1.1vw,1rem)] text-secondary leading-relaxed max-w-[420px]">
               Turning a simple idea into a scalable system takes hours of careful decisions.
             </p>
           </div>
 
           {/* Primary Action Trigger & Stepper State */}
-          <div className="flex items-center space-x-6 pt-4">
+          <div className="flex items-center space-x-6 pt-4 shrink-0">
             <PrimaryButton onClick={onContinue}>
               Continue
             </PrimaryButton>
@@ -58,7 +57,7 @@ export function OnboardingScreen1({ onContinue, onSkip }: OnboardingScreen1Props
 
         {/* RIGHT COLUMN: Abstract System Node Friction / Disordered Architecture Visual (Cols 7 - 12) */}
         <section
-          className="col-span-6 bg-surface-container-low relative flex items-center justify-center overflow-hidden"
+          className="col-span-6 bg-surface-container-low relative flex items-center justify-center overflow-hidden min-h-0 p-4 md:p-8"
           style={{
             background:
               'radial-gradient(65% 65%, rgba(216, 90, 56, 0.035) 0%, rgba(28, 27, 26, 0) 70%), rgb(28, 27, 26)',
@@ -73,9 +72,9 @@ export function OnboardingScreen1({ onContinue, onSkip }: OnboardingScreen1Props
           </div>
 
           {/* Disordered Architectural System Vector Visual */}
-          <div className="relative w-[520px] h-[520px] flex items-center justify-center">
+          <div className="relative w-full h-full max-w-[min(520px,100%)] max-h-[min(520px,100%)] aspect-square flex items-center justify-center">
             <svg
-              className="w-full h-full"
+              className="w-full h-full object-contain"
               fill="none"
               viewBox="0 0 520 520"
               xmlns="http://www.w3.org/2000/svg"
