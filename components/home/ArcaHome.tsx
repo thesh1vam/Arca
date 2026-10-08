@@ -2,8 +2,7 @@
 
 import { useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { TopNavBar } from './TopNavBar'
-import { Footer } from './Footer'
+import { TopNavBar, Footer } from '@/components/shell'
 
 const EXAMPLES = [
   {
@@ -85,9 +84,9 @@ export function ArcaHome() {
       <TopNavBar isHome={true} />
 
       {/* MAIN EDITORIAL CONTENT CANVAS */}
-      <main className="flex-1 flex flex-col items-center justify-center px-margin relative z-10">
+      <main className="flex-1 flex flex-col items-center justify-center px-4 md:px-8 lg:px-margin relative z-10 min-h-0 py-4">
         {/* Architectural Framing Hairline Crosshair (Center Top Accent) */}
-        <div className="flex items-center gap-4 mb-6 opacity-60">
+        <div className="flex items-center gap-4 mb-[clamp(0.75rem,2vh,1.5rem)] opacity-60">
           <span className="h-px w-8 bg-outline-variant"></span>
           <span className="font-label-sm text-label-sm text-primary tracking-widest">
             [ STAGE.INIT // SYSTEM PROMPT ]
@@ -96,18 +95,18 @@ export function ArcaHome() {
         </div>
 
         {/* Primary Editorial Headline */}
-        <div className="text-center max-w-3xl mb-4">
-          <h1 className="font-headline-lg text-headline-lg text-on-surface tracking-tight font-display">
+        <div className="text-center max-w-3xl mb-[clamp(0.5rem,1.5vh,1rem)]">
+          <h1 className="font-headline-lg text-[clamp(1.75rem,2.5vw,2.25rem)] text-on-surface tracking-tight font-display">
             What do you want to design?
           </h1>
           {/* Supporting Editorial Brief */}
-          <p className="font-body-md text-body-md text-secondary mt-3 max-w-xl mx-auto tracking-normal">
+          <p className="font-body-md text-[clamp(0.875rem,1.1vw,1rem)] text-secondary mt-2 max-w-xl mx-auto tracking-normal">
             Describe the system you’re thinking about, and start designing with Arca.
           </p>
         </div>
 
         {/* Prominent Natural-Language Input Frame (Architectural Brutalist Container) */}
-        <div className="w-full max-w-2xl mt-4">
+        <div className="w-full max-w-2xl mt-2">
           <div
             className="bg-surface-container-low border border-outline-variant focus-within:border-primary-container transition-all duration-150 relative"
             style={{
@@ -197,7 +196,7 @@ export function ArcaHome() {
           </div>
 
           {/* Curated Example Pill Buttons / Interactive Chips Section */}
-          <div className="mt-6 flex flex-col items-center gap-3">
+          <div className="mt-[clamp(0.75rem,2vh,1.5rem)] flex flex-col items-center gap-2.5">
             <div className="flex items-center gap-3">
               <span className="h-px w-6 bg-outline-variant"></span>
               <span className="font-label-sm text-label-sm text-secondary tracking-wider uppercase">
