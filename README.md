@@ -114,15 +114,23 @@ Arca
 │   ├── layout.tsx            # Root Server Component layout (metadata, fonts)
 │   └── page.tsx              # Root Server Component page (renders ArcaApp)
 ├── components/
-│   ├── AppShell.tsx          # 1440×810 canonical 16:9 canvas with responsive scaling
-│   ├── ArcaApp.tsx           # Application controller (onboarding state machine & keyboard nav)
-│   ├── ArcaHome.tsx          # Arca Home / New Design prompt interface & example chips
-│   ├── Footer.tsx            # Stitch status bar and coordinate footer
-│   ├── OnboardingScreen1.tsx # Onboarding Screen 1 (Diagnosis)
-│   ├── OnboardingScreen2.tsx # Onboarding Screen 2 (Solution)
-│   ├── OnboardingScreen3.tsx # Onboarding Screen 3 (Platform)
-│   ├── PrimaryButton.tsx     # Editorial action button with arrow icon
-│   └── TopNavBar.tsx         # Brand header with step counter & skip action
+│   ├── shell/                # Global layout shell and structural framing
+│   │   ├── AppShell.tsx      # Full-viewport layout container (100vw × 100dvh)
+│   │   ├── TopNavBar.tsx     # Brand navigation header with step counter & skip action
+│   │   ├── Footer.tsx        # System status bar and coordinate footer
+│   │   └── index.ts          # Public shell export boundary
+│   ├── shared/               # Shared cross-feature UI primitives
+│   │   ├── PrimaryButton.tsx # Editorial action button with arrow icon
+│   │   └── index.ts          # Public shared primitives export boundary
+│   ├── onboarding/           # Onboarding feature workflow
+│   │   ├── OnboardingScreen1.tsx # Stage 01: Diagnosis & Entropy visual
+│   │   ├── OnboardingScreen2.tsx # Stage 02: Architecture & Lattice visual
+│   │   ├── OnboardingScreen3.tsx # Stage 03: Synthesis & Topology visual
+│   │   └── index.ts          # Public onboarding export boundary
+│   ├── home/                 # System description & workspace entry feature
+│   │   ├── ArcaHome.tsx      # System prompt input canvas & curated architecture chips
+│   │   └── index.ts          # Public home export boundary
+│   └── ArcaApp.tsx           # Application coordinator (screen state & keyboard triggers)
 ├── public/
 │   └── favicon.svg           # Static favicon asset
 ├── open-next.config.ts       # OpenNext Cloudflare adapter configuration
