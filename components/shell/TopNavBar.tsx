@@ -1,4 +1,4 @@
-interface TopNavBarProps {
+export interface TopNavBarProps {
   step?: 1 | 2 | 3
   totalSteps?: number
   onSkip?: () => void
