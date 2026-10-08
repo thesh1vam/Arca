@@ -1,11 +1,13 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AppShell } from './AppShell'
-import { OnboardingScreen1 } from './OnboardingScreen1'
-import { OnboardingScreen2 } from './OnboardingScreen2'
-import { OnboardingScreen3 } from './OnboardingScreen3'
-import { ArcaHome } from './ArcaHome'
+import { AppShell } from '@/components/shell'
+import {
+  OnboardingScreen1,
+  OnboardingScreen2,
+  OnboardingScreen3,
+} from '@/components/onboarding'
+import { ArcaHome } from '@/components/home'
 
 export type AppScreen = 'onboarding-1' | 'onboarding-2' | 'onboarding-3' | 'home'
 
