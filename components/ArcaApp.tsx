@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { AppShell } from '@/components/shell'
 import {
   OnboardingScreen1,
@@ -8,16 +8,18 @@ import {
   OnboardingScreen3,
 } from '@/components/onboarding'
 import { ArcaHome } from '@/components/home'
+import { ArcaStateProvider, useUiState, type AppScreen } from '@/state'
 
-export type AppScreen = 'onboarding-1' | 'onboarding-2' | 'onboarding-3' | 'home'
+export type { AppScreen }
 
-export function ArcaApp() {
-  const [currentScreen, setCurrentScreen] = useState<AppScreen>('onboarding-1')
-
-  const goToScreen1 = () => setCurrentScreen('onboarding-1')
-  const goToScreen2 = () => setCurrentScreen('onboarding-2')
-  const goToScreen3 = () => setCurrentScreen('onboarding-3')
-  const goToHome = () => setCurrentScreen('home')
+function ArcaAppContent() {
+  const {
+    currentScreen,
+    goToScreen1,
+    goToScreen2,
+    goToScreen3,
+    goToHome,
+  } = useUiState()
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -49,7 +51,7 @@ export function ArcaApp() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [currentScreen])
+  }, [currentScreen, goToScreen1, goToScreen2, goToScreen3, goToHome])
 
   return (
     <AppShell>
@@ -75,4 +77,13 @@ export function ArcaApp() {
   )
 }
 
+export function ArcaApp() {
+  return (
+    <ArcaStateProvider>
+      <ArcaAppContent />
+    </ArcaStateProvider>
+  )
+}
+
 export default ArcaApp
+
