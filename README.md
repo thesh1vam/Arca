@@ -133,12 +133,18 @@ Arca
 ├── state/                    # Phase 2.2 Application State Architecture
 │   ├── request.ts            # Reusable async lifecycle boundary (idle, pending, success, error)
 │   ├── ui.ts                 # UI presentation & navigation state (onboarding progression, screen, views)
-│   ├── requirements.ts       # Structured requirements state boundary (placeholder & request lifecycle)
+│   ├── requirements.ts       # Structured requirements state boundary (presence & request lifecycle)
 │   ├── architecture.ts       # Architecture model state boundary (presence, model & lifecycle)
 │   ├── selection.ts          # Selected component state boundary (reference/identity only)
 │   ├── qa.ts                 # Architecture-aware Q&A state boundary (input, messages, request lifecycle)
 │   ├── provider.tsx          # Scoped React 19 Contexts, custom hooks & composed ArcaStateProvider
 │   └── index.ts              # Public state module export boundary
+├── domain/                   # Phase 2.3 Canonical Domain Model
+│   ├── requirements.ts       # Canonical system requirements, constraints, assumptions
+│   ├── citation.ts           # Grounding citations, chunks, and source metadata
+│   ├── architecture.ts       # Architecture models, components, connections, flows, risks
+│   ├── qa.ts                 # Architecture-aware Q&A message structures
+│   └── index.ts              # Public domain export boundary
 ├── public/
 │   └── favicon.svg           # Static favicon asset
 ├── open-next.config.ts       # OpenNext Cloudflare adapter configuration

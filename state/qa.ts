@@ -1,25 +1,16 @@
+import type { QaMessage, QaRole } from '@/domain'
 import { createIdleRequest, type RequestState } from './request'
 
 /**
  * Architecture-Aware Q&A State Boundary.
  *
  * Dedicated state boundary for Q&A interaction over generated architectures.
- * Separates:
- * - Current question / input draft
- * - Message history (conversation thread)
- * - Async query lifecycle / request status
- *
- * NOTE: Independent of RAG, Workers AI, Vectorize, or embedding pipelines.
+ * Re-exports canonical Q&A domain models (QaRole, QaMessage) and manages
+ * conversational draft input and async query lifecycle.
  */
 
-export type QaRole = 'user' | 'assistant' | 'system'
+export type { QaMessage, QaRole }
 
-export interface QaMessage {
-  readonly id: string
-  readonly role: QaRole
-  readonly content: string
-  readonly createdAt: number
-}
 
 export interface QaState {
   readonly currentQuestion: string

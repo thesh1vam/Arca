@@ -1,24 +1,21 @@
+import type { Requirements } from '@/domain'
 import { createIdleRequest, type RequestState } from './request'
 
 /**
  * Requirements State Boundary.
  *
  * Dedicated state boundary for structured architectural requirements.
- * Capable of holding future extracted or authored requirements without
- * prematurely implementing the Phase 2.3 canonical domain schemas.
+ * Replaces earlier placeholders with the canonical Phase 2.3 Requirements domain model.
  */
 
 /**
- * Minimal placeholder for future structured requirements.
- * NOTE: Canonical domain types will be defined in Phase 2.3.
+ * Backward compatibility alias for the Phase 2.2 placeholder.
+ * Canonical domain type is now Requirements.
  */
-export interface RequirementsPlaceholder {
-  readonly rawInput?: string
-  readonly structured?: Record<string, unknown>
-}
+export type RequirementsPlaceholder = Requirements
 
 export interface RequirementsState {
-  readonly requirements: RequirementsPlaceholder | null
+  readonly requirements: Requirements | null
   readonly hasRequirements: boolean
   readonly request: RequestState
 }
@@ -28,3 +25,4 @@ export const initialRequirementsState: RequirementsState = {
   hasRequirements: false,
   request: createIdleRequest(),
 }
+

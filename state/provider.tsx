@@ -17,14 +17,13 @@ import {
 } from './ui'
 import {
   initialRequirementsState,
-  type RequirementsPlaceholder,
   type RequirementsState,
 } from './requirements'
 import {
   initialArchitectureState,
-  type ArchitecturePlaceholder,
   type ArchitectureState,
 } from './architecture'
+import type { Requirements, Architecture } from '@/domain'
 import {
   initialSelectedComponentState,
   type SelectedComponentState,
@@ -121,7 +120,7 @@ export function useUiState(): UiContextValue {
 // ============================================================================
 
 export interface RequirementsContextValue extends RequirementsState {
-  setRequirements: (requirements: RequirementsPlaceholder | null) => void
+  setRequirements: (requirements: Requirements | null) => void
   clearRequirements: () => void
   setRequirementsRequest: (request: RequestState) => void
 }
@@ -131,7 +130,7 @@ const RequirementsContext = createContext<RequirementsContextValue | null>(null)
 export function RequirementsProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<RequirementsState>(initialRequirementsState)
 
-  const setRequirements = useCallback((requirements: RequirementsPlaceholder | null) => {
+  const setRequirements = useCallback((requirements: Requirements | null) => {
     setState((prev) => ({
       ...prev,
       requirements,
@@ -183,7 +182,7 @@ export function useRequirementsState(): RequirementsContextValue {
 // ============================================================================
 
 export interface ArchitectureContextValue extends ArchitectureState {
-  setArchitecture: (architecture: ArchitecturePlaceholder | null) => void
+  setArchitecture: (architecture: Architecture | null) => void
   clearArchitecture: () => void
   setGenerationRequest: (request: RequestState) => void
 }
@@ -193,7 +192,7 @@ const ArchitectureContext = createContext<ArchitectureContextValue | null>(null)
 export function ArchitectureProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<ArchitectureState>(initialArchitectureState)
 
-  const setArchitecture = useCallback((architecture: ArchitecturePlaceholder | null) => {
+  const setArchitecture = useCallback((architecture: Architecture | null) => {
     setState((prev) => ({
       ...prev,
       architecture,

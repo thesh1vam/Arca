@@ -1,30 +1,21 @@
+import type { Architecture } from '@/domain'
 import { createIdleRequest, type RequestState } from './request'
 
 /**
  * Architecture State Boundary.
  *
  * Dedicated state boundary for generated architecture models.
- * Conceptually owns:
- * - Architecture result presence and payload
- * - Architecture lifecycle and generation request state
- *
- * NOTE: Canonical graph schemas, components, connections, and React Flow
- * representations will be defined in Phase 2.3.
+ * Replaces earlier placeholders with the canonical Phase 2.3 Architecture domain model.
  */
 
 /**
- * Minimal placeholder for future generated architecture.
- * NOTE: Canonical architecture types and graph models will be defined in Phase 2.3.
+ * Backward compatibility alias for the Phase 2.2 placeholder.
+ * Canonical domain type is now Architecture.
  */
-export interface ArchitecturePlaceholder {
-  readonly id: string
-  readonly name?: string
-  readonly version?: string
-  readonly [key: string]: unknown
-}
+export type ArchitecturePlaceholder = Architecture
 
 export interface ArchitectureState {
-  readonly architecture: ArchitecturePlaceholder | null
+  readonly architecture: Architecture | null
   readonly hasArchitecture: boolean
   readonly generationRequest: RequestState
 }
@@ -34,3 +25,4 @@ export const initialArchitectureState: ArchitectureState = {
   hasArchitecture: false,
   generationRequest: createIdleRequest(),
 }
+
