@@ -151,6 +151,14 @@ Arca
 │   ├── explain.ts            # Component explanation request & response contracts
 │   ├── qa.ts                 # Architecture-aware Q&A request & response contracts
 │   └── index.ts              # Public contracts export boundary
+├── validation/               # Phase 2.5 Runtime Validation Boundaries
+│   ├── requirements.ts       # Requirements Zod schemas & priority/category validation
+│   ├── citation.ts           # Citation & knowledge chunk reference validation
+│   ├── architecture.ts       # Architecture model, component, connection, flow, risk schemas
+│   ├── qa.ts                 # Q&A message and role validation schemas
+│   ├── contracts.ts          # API request payload validation schemas
+│   ├── error.ts              # ZodError to canonical ApiErrorResponse mapping
+│   └── index.ts              # Public validation export boundary
 ├── public/
 │   └── favicon.svg           # Static favicon asset
 ├── open-next.config.ts       # OpenNext Cloudflare adapter configuration
