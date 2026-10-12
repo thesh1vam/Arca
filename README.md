@@ -145,6 +145,12 @@ Arca
 │   ├── architecture.ts       # Architecture models, components, connections, flows, risks
 │   ├── qa.ts                 # Architecture-aware Q&A message structures
 │   └── index.ts              # Public domain export boundary
+├── contracts/                # Phase 2.4 API Contract Boundaries
+│   ├── error.ts              # Canonical API error contracts & error codes
+│   ├── architecture.ts       # Architecture generation request & response contracts
+│   ├── explain.ts            # Component explanation request & response contracts
+│   ├── qa.ts                 # Architecture-aware Q&A request & response contracts
+│   └── index.ts              # Public contracts export boundary
 ├── public/
 │   └── favicon.svg           # Static favicon asset
 ├── open-next.config.ts       # OpenNext Cloudflare adapter configuration
