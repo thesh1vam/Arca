@@ -159,6 +159,13 @@ Arca
 │   ├── contracts.ts          # API request payload validation schemas
 │   ├── error.ts              # ZodError to canonical ApiErrorResponse mapping
 │   └── index.ts              # Public validation export boundary
+├── knowledge/                # Phase 3 Knowledge Base Foundation
+│   ├── types.ts              # Knowledge domains, sources, provenance, and chunk metadata types
+│   ├── taxonomy.ts           # System-design topic and architectural domain taxonomy
+│   ├── catalogue.ts          # Curated source catalogue of authoritative literature & guides
+│   ├── quality-policy.md     # Source selection criteria, licensing tiers & usage policy
+│   ├── phase-4-handoff.md    # Ingestion pipeline specifications & Cloudflare free quota budget
+│   └── index.ts              # Public knowledge base export boundary
 ├── public/
 │   └── favicon.svg           # Static favicon asset
 ├── open-next.config.ts       # OpenNext Cloudflare adapter configuration
