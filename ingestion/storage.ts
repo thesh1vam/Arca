@@ -169,6 +169,21 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       .map((c) => c.chunkId)
       .filter((id) => !existingChunkIds.has(id))
 
+    const preExistingChunkIds = chunks
+      .map((c) => c.chunkId)
+      .filter((id) => existingChunkIds.has(id))
+
+    // Snapshot existing vectors for pre-existing IDs so we can restore if an error occurs
+    const previousVectors: VectorizeRecord[] = []
+    if (preExistingChunkIds.length > 0) {
+      try {
+        const fetched = await this.getVectorizeRecordsByIds(preExistingChunkIds)
+        previousVectors.push(...fetched)
+      } catch (getErr) {
+        console.warn('Could not snapshot existing vectors for recovery:', getErr)
+      }
+    }
+
     // Step 1: Write vector records to Vectorize (if any new or updated vectors to write)
     const vectorizeRecords: VectorizeRecord[] = chunks.map((chunk, idx) => {
       const vec = vectors[idx]
@@ -233,8 +248,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         await this.executeD1Query(d1Sql, params)
       }
     } catch (d1Err) {
-      // SAFE COMPENSATION: ONLY roll back newly created vector IDs!
-      // Never delete vector IDs that existed in the previously completed version!
+      // SAFE COMPENSATION:
+      // 1. Roll back newly created vector IDs that did not exist before this run
       if (newlyCreatedChunkIds.length > 0) {
         try {
           await this.deleteVectorizeRecords(newlyCreatedChunkIds)
@@ -253,7 +268,16 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         }
       }
 
-      // If document was already completed before this run, preserve its completed status and prior chunk count
+      // 2. Restore overwritten pre-existing vectors to their exact previous embeddings!
+      if (previousVectors.length > 0) {
+        try {
+          await this.upsertVectorizeRecords(previousVectors)
+        } catch (restoreErr) {
+          console.error('Vectorize restoration of overwritten vectors failed:', restoreErr)
+        }
+      }
+
+      // 3. Document status handling: preserve previous completed status if already completed
       if (wasPreviouslyCompleted) {
         await this.markDocumentCompleted(documentId, previousChunkCount)
       } else {
@@ -352,6 +376,31 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         `Vectorize upsert failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
       )
     }
+  }
+
+  private async getVectorizeRecordsByIds(
+    ids: readonly string[]
+  ): Promise<readonly VectorizeRecord[]> {
+    if (ids.length === 0) return []
+    const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/get_by_ids`
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ids }),
+    })
+
+    if (!response.ok) {
+      return []
+    }
+
+    const data = (await response.json()) as {
+      readonly result?: readonly VectorizeRecord[]
+    }
+    return data.result ?? []
   }
 
   private async deleteVectorizeRecords(ids: readonly string[]): Promise<void> {

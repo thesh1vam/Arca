@@ -181,17 +181,46 @@ test('CloudflareStorageProvider executes compensating rollback on Vectorize if D
   }
 })
 
-test('CloudflareStorageProvider preserves pre-existing vectors when update D1 write fails', async () => {
+test('CloudflareStorageProvider preserves pre-existing vectors and restores their embeddings when update D1 write fails', async () => {
   const originalFetch = globalThis.fetch
   const deletedVectorIds: string[] = []
   let documentFailedCalled = false
   let documentCompletedPreserved = false
 
+  // Track the actual Vectorize index state in memory to verify embedding preservation
+  const previousEmbedding = new Array(768).fill(0.99)
+  const vectorStore = new Map<string, readonly number[]>()
+  vectorStore.set('chk-existing-1', previousEmbedding)
+
   try {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
 
+      if (url.includes('/vectorize/v2/indexes/test-index/get_by_ids')) {
+        const body = JSON.parse(String(init?.body))
+        const requestedIds: string[] = body?.ids ?? []
+        const result = requestedIds
+          .filter((id) => vectorStore.has(id))
+          .map((id) => ({
+            id,
+            values: vectorStore.get(id)!,
+            metadata: { sourceId: 'src-1' },
+          }))
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, result }),
+        } as unknown as Response
+      }
+
       if (url.includes('/vectorize/v2/indexes/test-index/upsert')) {
+        const lines = String(init?.body).split('\n').filter(Boolean)
+        for (const line of lines) {
+          const rec = JSON.parse(line)
+          if (rec?.id && Array.isArray(rec?.values)) {
+            vectorStore.set(rec.id, rec.values)
+          }
+        }
         return {
           ok: true,
           status: 200,
@@ -202,7 +231,10 @@ test('CloudflareStorageProvider preserves pre-existing vectors when update D1 wr
       if (url.includes('/vectorize/v2/indexes/test-index/delete_by_ids')) {
         const body = JSON.parse(String(init?.body))
         if (Array.isArray(body?.ids)) {
-          deletedVectorIds.push(...body.ids)
+          for (const id of body.ids) {
+            deletedVectorIds.push(id)
+            vectorStore.delete(id)
+          }
         }
         return {
           ok: true,
@@ -295,18 +327,29 @@ test('CloudflareStorageProvider preserves pre-existing vectors when update D1 wr
         sequenceIndex: 1,
       },
     ]
-    const vectors = [new Array(768).fill(0.1), new Array(768).fill(0.2)]
+    const replacementEmbedding = new Array(768).fill(0.1)
+    const newChunkEmbedding = new Array(768).fill(0.2)
+    const vectors = [replacementEmbedding, newChunkEmbedding]
 
     await assert.rejects(async () => {
       await provider.saveChunks('doc-1', chunks, vectors, ['chk-existing-1', 'chk-new-2'])
     }, /D1 chunk persistence failed/i)
 
     // Verification:
-    // 1. Only chk-new-2 was deleted during rollback!
+    // 1. Only chk-new-2 was deleted during rollback, removing it from Vectorize!
     assert.deepEqual(deletedVectorIds, ['chk-new-2'])
+    assert.equal(vectorStore.has('chk-new-2'), false)
+
     // 2. chk-existing-1 was NEVER passed to deleteVectorizeRecords!
     assert.equal(deletedVectorIds.includes('chk-existing-1'), false)
-    // 3. Document status was NOT demoted to failed because it was already completed
+
+    // 3. ACTUAL PRESERVATION GUARANTEE:
+    // chk-existing-1's embedding in Vectorize must match its previous embedding (0.99),
+    // NOT the replacement embedding (0.1) that was written before D1 failed!
+    assert.deepEqual(vectorStore.get('chk-existing-1'), previousEmbedding)
+    assert.notDeepEqual(vectorStore.get('chk-existing-1'), replacementEmbedding)
+
+    // 4. Document status was NOT demoted to failed because it was already completed
     assert.equal(documentFailedCalled, false)
     assert.equal(documentCompletedPreserved, true)
   } finally {
