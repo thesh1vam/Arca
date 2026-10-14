@@ -39,7 +39,7 @@ test('eligibility allows fair-use book source when verified local seed is provid
   assert.equal(result.status, 'eligible')
 })
 
-test('validateCanonicalUrl rejects insecure HTTP, localhost, and private IPs including RFC-1918 and IPv6', () => {
+test('validateCanonicalUrl rejects insecure HTTP, localhost, and private IPs including RFC-1918, IPv6, and metadata endpoints', () => {
   assert.equal(validateCanonicalUrl('http://insecure.org').valid, false)
   assert.equal(validateCanonicalUrl('https://localhost:8080/data').valid, false)
   assert.equal(validateCanonicalUrl('https://127.0.0.1/secret').valid, false)
@@ -53,6 +53,17 @@ test('validateCanonicalUrl rejects insecure HTTP, localhost, and private IPs inc
   assert.equal(validateCanonicalUrl('https://[::1]/secret').valid, false)
   assert.equal(validateCanonicalUrl('https://[fe80::1]/link-local').valid, false)
   assert.equal(validateCanonicalUrl('https://[fc00::1]/ula').valid, false)
+  // IPv4-mapped IPv6 addresses (both loopback and cloud metadata)
+  assert.equal(validateCanonicalUrl('https://[::ffff:127.0.0.1]/secret').valid, false)
+  assert.equal(validateCanonicalUrl('https://[::ffff:169.254.169.254]/metadata').valid, false)
+  // Carrier-Grade NAT (RFC-6598)
+  assert.equal(validateCanonicalUrl('https://100.64.0.1/status').valid, false)
+  assert.equal(validateCanonicalUrl('https://100.127.255.254/status').valid, false)
+  // Cloud metadata domains and internal hostnames
+  assert.equal(validateCanonicalUrl('https://metadata.google.internal/computeMetadata/v1/').valid, false)
+  assert.equal(validateCanonicalUrl('https://metadata.goog/v1/').valid, false)
+  assert.equal(validateCanonicalUrl('https://service.internal/data').valid, false)
+  assert.equal(validateCanonicalUrl('https://gateway.local/data').valid, false)
   assert.equal(validateCanonicalUrl('not-a-url').valid, false)
 
   assert.equal(validateCanonicalUrl('https://research.google/pubs/gfs/').valid, true)

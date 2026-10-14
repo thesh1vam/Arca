@@ -146,7 +146,31 @@ export function validateCanonicalUrl(urlString: string): {
 }
 
 /**
- * Checks if a hostname or IP belongs to loopback, link-local, or private RFC-1918 / IPv6 ranges.
+ * Decodes IPv4-mapped IPv6 suffixes from dotted-decimal or hex notation into standard IPv4.
+ * Node's WHATWG URL parser formats [::ffff:127.0.0.1] as [::ffff:7f00:1].
+ */
+function decodeIpv4MappedSuffix(rest: string): string {
+  if (rest.includes('.')) {
+    return rest
+  }
+  const parts = rest.split(':')
+  if (parts.length === 2 && parts[0] && parts[1]) {
+    const high = Number.parseInt(parts[0], 16)
+    const low = Number.parseInt(parts[1], 16)
+    if (!Number.isNaN(high) && !Number.isNaN(low)) {
+      const o1 = (high >> 8) & 0xff
+      const o2 = high & 0xff
+      const o3 = (low >> 8) & 0xff
+      const o4 = low & 0xff
+      return `${o1}.${o2}.${o3}.${o4}`
+    }
+  }
+  return rest
+}
+
+/**
+ * Checks if a hostname or IP belongs to loopback, link-local, carrier-grade NAT,
+ * private RFC-1918 / IPv6 ranges, or cloud metadata endpoints.
  */
 function isPrivateOrLocalHost(host: string): boolean {
   const cleanHost = host.replace(/^\[|\]$/g, '').toLowerCase()
@@ -161,7 +185,12 @@ function isPrivateOrLocalHost(host: string): boolean {
     cleanHost.startsWith('192.168.') ||
     cleanHost.startsWith('169.254.') ||
     cleanHost.endsWith('.local') ||
-    cleanHost.endsWith('.internal')
+    cleanHost.endsWith('.internal') ||
+    cleanHost === 'metadata' ||
+    cleanHost === 'instance-data' ||
+    cleanHost === 'metadata.google.internal' ||
+    cleanHost === 'metadata.goog' ||
+    cleanHost.endsWith('.metadata.goog')
   ) {
     return true
   }
@@ -175,9 +204,19 @@ function isPrivateOrLocalHost(host: string): boolean {
     }
   }
 
-  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
+  // RFC-6598: Carrier-Grade NAT 100.64.0.0/10 (100.64.x.x - 100.127.x.x)
+  const rfc6598Match = cleanHost.match(/^100\.(\d+)\./)
+  if (rfc6598Match && rfc6598Match[1]) {
+    const octet = Number.parseInt(rfc6598Match[1], 10)
+    if (octet >= 64 && octet <= 127) {
+      return true
+    }
+  }
+
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1 hex format)
   if (cleanHost.startsWith('::ffff:')) {
-    return isPrivateOrLocalHost(cleanHost.slice(7))
+    const decoded = decodeIpv4MappedSuffix(cleanHost.slice(7))
+    return isPrivateOrLocalHost(decoded)
   }
 
   // IPv6 Link-Local (fe80::/10) and Unique-Local (fc00::/7)
@@ -210,6 +249,15 @@ export interface SafeFetchResult {
 /**
  * Executes a network fetch with strict SSRF defense, manual redirect re-validation,
  * size boundaries, and timeouts.
+ *
+ * NOTE ON DNS REBINDING LIMITATION:
+ * This function performs pre-flight DNS validation of all resolved A/AAAA addresses at T1
+ * and rejects unsafe redirects. However, because standard Node.js fetch() performs an independent
+ * socket-level resolution at connection time (T2), a hostile DNS server with TTL=0 could theoretically
+ * serve a public IP during pre-flight and rebind to a private IP during connection. Complete prevention
+ * requires socket-level connection pinning (e.g. custom undici Dispatcher). For Arca's offline ingestion CLI
+ * operating on curated catalogue sources, this pre-flight check provides proportionate defense
+ * without claiming complete DNS rebinding immunity.
  */
 export async function safeFetchUrl(
   urlString: string,
@@ -231,15 +279,17 @@ export async function safeFetchUrl(
       }
     }
 
-    // DNS pre-resolution check to block DNS rebinding to private IPs
+    // Pre-flight DNS resolution check across all A and AAAA records to block private IPs
     try {
       const parsedHost = new URL(currentUrl).hostname.replace(/^\[|\]$/g, '')
       const dns = await import('node:dns/promises')
-      const lookup = await dns.lookup(parsedHost)
-      if (isPrivateOrLocalHost(lookup.address)) {
-        return {
-          ok: false,
-          error: `DNS resolution for ${parsedHost} resolved to forbidden private IP address: ${lookup.address}`,
+      const lookups = await dns.lookup(parsedHost, { all: true })
+      for (const record of lookups) {
+        if (isPrivateOrLocalHost(record.address)) {
+          return {
+            ok: false,
+            error: `DNS resolution for ${parsedHost} resolved to forbidden private IP address: ${record.address}`,
+          }
         }
       }
     } catch {
