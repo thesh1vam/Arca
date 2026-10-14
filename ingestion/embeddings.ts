@@ -1,0 +1,223 @@
+/**
+ * Arca Ingestion Embedding Client (Phase 4)
+ *
+ * Interfaces with Cloudflare Workers AI Text Embeddings REST API:
+ * POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/baai/bge-base-en-v1.5
+ *
+ * Implements:
+ * - Bounded batching (default 5 chunks/call)
+ * - Exponential backoff with jitter on 429 (rate-limit) and transient 5xx errors
+ * - Vector dimension validation (guarantees 768 dimensions)
+ * - Mock embedding provider for offline dry-runs and automated unit tests
+ */
+
+import {
+  DEFAULT_EMBEDDING_DIMENSIONS,
+  DEFAULT_EMBEDDING_MODEL,
+} from './config.ts'
+
+export interface EmbeddingProvider {
+  readonly modelId: string
+  readonly dimensions: number
+  generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]>
+}
+
+/**
+ * Live Cloudflare Workers AI REST API Embedding Client.
+ */
+export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
+  readonly modelId: string
+  readonly dimensions: number
+  private readonly accountId: string
+  private readonly apiToken: string
+  private readonly batchSize: number
+  private readonly throttleDelayMs: number
+  private readonly maxRetries: number
+
+  constructor(options: {
+    readonly accountId: string
+    readonly apiToken: string
+    readonly modelId?: string
+    readonly dimensions?: number
+    readonly batchSize?: number
+    readonly throttleDelayMs?: number
+    readonly maxRetries?: number
+  }) {
+    this.accountId = options.accountId
+    this.apiToken = options.apiToken
+    this.modelId = options.modelId ?? DEFAULT_EMBEDDING_MODEL
+    this.dimensions = options.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS
+    this.batchSize = options.batchSize ?? 5
+    this.throttleDelayMs = options.throttleDelayMs ?? 250
+    this.maxRetries = options.maxRetries ?? 3
+  }
+
+  async generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]> {
+    if (texts.length === 0) return []
+
+    const allVectors: number[][] = []
+
+    // Process in bounded batches to respect Workers AI input limits
+    for (let i = 0; i < texts.length; i += this.batchSize) {
+      const batch = texts.slice(i, i + this.batchSize)
+      const vectors = await this.embedBatchWithRetry(batch)
+      allVectors.push(...vectors)
+
+      // Throttle delay between batches to respect free neuron allowances
+      if (i + this.batchSize < texts.length && this.throttleDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.throttleDelayMs))
+      }
+    }
+
+    return allVectors
+  }
+
+  private async embedBatchWithRetry(batch: readonly string[]): Promise<number[][]> {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/ai/run/${this.modelId}`
+    let attempt = 0
+    let lastError: Error | null = null
+
+    while (attempt <= this.maxRetries) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ text: batch }),
+        })
+
+        if (response.ok) {
+          const data = (await response.json()) as {
+            readonly result?: { readonly data?: number[][] } | number[][]
+            readonly success?: boolean
+            readonly errors?: readonly { readonly message: string }[]
+          }
+
+          let rawVectors: number[][] | undefined
+          if (Array.isArray(data.result)) {
+            rawVectors = data.result
+          } else if (data.result && Array.isArray(data.result.data)) {
+            rawVectors = data.result.data
+          }
+
+          if (!rawVectors) {
+            throw new Error(
+              `Unexpected Workers AI response shape: ${JSON.stringify(data).slice(0, 200)}`
+            )
+          }
+
+          // Strict batch size validation
+          if (rawVectors.length !== batch.length) {
+            throw new Error(
+              `Workers AI returned ${rawVectors.length} vectors for batch of ${batch.length} texts.`
+            )
+          }
+
+          // Strict dimension and finite value validation
+          for (let vIdx = 0; vIdx < rawVectors.length; vIdx++) {
+            const vec = rawVectors[vIdx]
+            if (!Array.isArray(vec) || vec.length !== this.dimensions) {
+              throw new Error(
+                `Workers AI returned vector with ${vec?.length ?? 0} dimensions; expected ${this.dimensions} for model "${this.modelId}".`
+              )
+            }
+            for (let d = 0; d < vec.length; d++) {
+              if (typeof vec[d] !== 'number' || !Number.isFinite(vec[d])) {
+                throw new Error(
+                  `Workers AI returned non-finite value at vector [${vIdx}][${d}].`
+                )
+              }
+            }
+          }
+
+          return rawVectors
+        }
+
+        // Permanent client/auth/model errors (400, 401, 403, 404) are NOT retried
+        if (
+          response.status === 400 ||
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 404
+        ) {
+          const errorBody = await response.text()
+          const permanentError = new Error(
+            `Cloudflare Workers AI permanent error (HTTP ${response.status}): ${errorBody.slice(0, 200)}`
+          )
+          ;(permanentError as { isPermanent?: boolean }).isPermanent = true
+          throw permanentError
+        }
+
+        // Rate-limit / neuron quota exhaustion (HTTP 429) or transient 5xx
+        if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
+          attempt++
+          if (attempt <= this.maxRetries) {
+            const backoffMs = Math.min(1000 * Math.pow(2, attempt) + Math.random() * 200, 10000)
+            await new Promise((res) => setTimeout(res, backoffMs))
+            continue
+          }
+
+          const errorBody = await response.text()
+          const quotaPrefix =
+            response.status === 429 ? 'Workers AI rate limit / neuron quota exhausted: ' : ''
+          throw new Error(
+            `${quotaPrefix}HTTP ${response.status} after ${this.maxRetries} retries: ${errorBody.slice(0, 200)}`
+          )
+        }
+
+        const errorBody = await response.text()
+        throw new Error(
+          `Cloudflare Workers AI request failed (HTTP ${response.status}): ${errorBody.slice(0, 200)}`
+        )
+      } catch (err) {
+        if ((err as { isPermanent?: boolean })?.isPermanent) {
+          throw err
+        }
+        lastError = err instanceof Error ? err : new Error(String(err))
+        attempt++
+        if (attempt <= this.maxRetries) {
+          const backoffMs = 500 * Math.pow(2, attempt)
+          await new Promise((res) => setTimeout(res, backoffMs))
+        }
+      }
+    }
+
+    throw lastError ?? new Error('Workers AI embedding failed after retries.')
+  }
+}
+
+/**
+ * Offline Mock Embedding Provider for tests and dry-runs.
+ * Generates deterministic 768-dimension vectors without network requests.
+ */
+export class MockEmbeddingProvider implements EmbeddingProvider {
+  readonly modelId: string
+  readonly dimensions: number
+
+  constructor(options?: { readonly modelId?: string; readonly dimensions?: number }) {
+    this.modelId = options?.modelId ?? DEFAULT_EMBEDDING_MODEL
+    this.dimensions = options?.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS
+  }
+
+  async generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]> {
+    return texts.map((text) => this.generateDeterministicVector(text))
+  }
+
+  private generateDeterministicVector(text: string): number[] {
+    const vector = new Array<number>(this.dimensions).fill(0)
+    let hash = 0
+    for (let i = 0; i < text.length; i++) {
+      hash = (hash << 5) - hash + text.charCodeAt(i)
+      hash |= 0
+    }
+
+    for (let j = 0; j < this.dimensions; j++) {
+      const pseudoVal = Math.sin(hash + j)
+      vector[j] = Math.round(pseudoVal * 10000) / 10000
+    }
+
+    return vector
+  }
+}
