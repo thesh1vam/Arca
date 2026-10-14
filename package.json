@@ -10,6 +10,8 @@
     "preview": "opennextjs-cloudflare preview",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
+    "ingest": "node --experimental-strip-types ingestion/cli.ts",
+    "test": "node --experimental-strip-types --test tests/**/*.test.ts",
     "deploy": "opennextjs-cloudflare deploy"
   },
   "dependencies": {

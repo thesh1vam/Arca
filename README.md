@@ -166,6 +166,20 @@ Arca
 │   ├── quality-policy.md     # Source selection criteria, licensing tiers & usage policy
 │   ├── phase-4-handoff.md    # Ingestion pipeline specifications & Cloudflare free quota budget
 │   └── index.ts              # Public knowledge base export boundary
+├── ingestion/                # Phase 4 RAG Ingestion Pipeline
+│   ├── config.ts             # Cloudflare Workers AI model parameters & quota constraints
+│   ├── types.ts              # Document, section, chunk, and summary types
+│   ├── eligibility.ts        # Source Quality Policy eligibility & safety gate
+│   ├── parser.ts             # Markdown/HTML parser with heading hierarchy preservation
+│   ├── chunker.ts            # Structure-aware chunker with context overlap & deterministic IDs
+│   ├── embeddings.ts         # Workers AI client with batching, backoff, and offline mock
+│   ├── storage.ts            # D1 and Vectorize storage adapters with deduplication
+│   ├── seeds.ts              # Curated architectural seed literature for offline ingestion
+│   ├── pipeline.ts           # End-to-end ingestion orchestrator
+│   ├── cli.ts                # Administrative CLI entry point (npm run ingest)
+│   └── index.ts              # Public ingestion export boundary
+├── migrations/               # Cloudflare D1 SQL Migrations
+│   └── 0001_initial_knowledge_base.sql # D1 schema for documents and chunks
 ├── public/
 │   └── favicon.svg           # Static favicon asset
 ├── open-next.config.ts       # OpenNext Cloudflare adapter configuration
