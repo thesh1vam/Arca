@@ -87,6 +87,22 @@ Preview the built application locally inside Cloudflare Workers (`workerd`) via 
 npm run preview
 ```
 
+### Cloudflare Knowledge Base & Vectorize Provisioning
+Before running live ingestion or production semantic retrieval, provision Cloudflare D1 and Vectorize with metadata indexing:
+
+```bash
+# 1. Create Cloudflare D1 database and apply initial schema
+npx wrangler d1 create arca-knowledge-db
+npx wrangler d1 execute arca-knowledge-db --remote --file=./migrations/0001_initial_knowledge_base.sql
+
+# 2. Create Vectorize index (768 dimensions for BAAI/bge-base-en-v1.5, cosine distance)
+npx wrangler vectorize create arca-knowledge-base --dimensions=768 --metric=cosine
+
+# 3. Create required metadata indexes for retrieval filtering
+npx wrangler vectorize create-metadata-index arca-knowledge-base --property-name=sourceId --type=string
+npx wrangler vectorize create-metadata-index arca-knowledge-base --property-name=documentId --type=string
+```
+
 ### Cloudflare Deployment
 
 Deploy the project to Cloudflare Workers via OpenNext:
@@ -178,6 +194,13 @@ Arca
 │   ├── pipeline.ts           # End-to-end ingestion orchestrator
 │   ├── cli.ts                # Administrative CLI entry point (npm run ingest)
 │   └── index.ts              # Public ingestion export boundary
+├── retrieval/                # Phase 5 Semantic Retrieval Layer
+│   ├── types.ts              # Retrieval queries, options, matches, hydrated chunks, and error types
+│   ├── vector-search.ts      # Cloudflare Vectorize search client & mock search provider
+│   ├── hydration.ts          # D1 relational chunk hydrator with rank preservation
+│   ├── context.ts            # Context deduplication, filtering, source diversity & token budget
+│   ├── retriever.ts          # End-to-end SemanticRetriever orchestrator
+│   └── index.ts              # Public retrieval export boundary
 ├── migrations/               # Cloudflare D1 SQL Migrations
 │   └── 0001_initial_knowledge_base.sql # D1 schema for documents and chunks
 ├── public/
