@@ -22,5 +22,8 @@ export * from './qa'
 // API Request Contract Schemas
 export * from './contracts'
 
+// Semantic Retrieval Schemas
+export * from './retrieval'
+
 // Error Mapping & Validation Helpers
 export * from './error'
