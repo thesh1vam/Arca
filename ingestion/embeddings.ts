@@ -22,29 +22,50 @@ export interface EmbeddingProvider {
   generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]>
 }
 
+export interface AiBinding {
+  run(
+    model: string,
+    inputs: { text: string | readonly string[] }
+  ): Promise<{ shape?: readonly number[]; data?: readonly (readonly number[])[] } | readonly (readonly number[])[]>
+}
+
+export type WorkersAIEmbeddingConfig =
+  | {
+      readonly binding: AiBinding
+      readonly modelId?: string
+      readonly dimensions?: number
+      readonly batchSize?: number
+      readonly throttleDelayMs?: number
+      readonly maxRetries?: number
+    }
+  | {
+      readonly accountId: string
+      readonly apiToken: string
+      readonly modelId?: string
+      readonly dimensions?: number
+      readonly batchSize?: number
+      readonly throttleDelayMs?: number
+      readonly maxRetries?: number
+    }
+
 /**
- * Live Cloudflare Workers AI REST API Embedding Client.
+ * Cloudflare Workers AI Embedding Client.
+ * Supports both native Cloudflare Worker bindings (env.AI) and REST API credentials.
  */
 export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
   readonly modelId: string
   readonly dimensions: number
+  private readonly binding?: AiBinding
   private readonly accountId: string
   private readonly apiToken: string
   private readonly batchSize: number
   private readonly throttleDelayMs: number
   private readonly maxRetries: number
 
-  constructor(options: {
-    readonly accountId: string
-    readonly apiToken: string
-    readonly modelId?: string
-    readonly dimensions?: number
-    readonly batchSize?: number
-    readonly throttleDelayMs?: number
-    readonly maxRetries?: number
-  }) {
-    this.accountId = options.accountId
-    this.apiToken = options.apiToken
+  constructor(options: WorkersAIEmbeddingConfig) {
+    this.binding = 'binding' in options ? options.binding : undefined
+    this.accountId = 'accountId' in options ? options.accountId : ''
+    this.apiToken = 'apiToken' in options ? options.apiToken : ''
     this.modelId = options.modelId ?? DEFAULT_EMBEDDING_MODEL
     this.dimensions = options.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS
     this.batchSize = options.batchSize ?? 5
@@ -73,6 +94,48 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
   }
 
   private async embedBatchWithRetry(batch: readonly string[]): Promise<number[][]> {
+    if (this.binding) {
+      let rawVectors: readonly (readonly number[])[] | undefined
+      try {
+        const data = await this.binding.run(this.modelId, { text: batch })
+        if (Array.isArray(data)) {
+          rawVectors = data
+        } else if (data && typeof data === 'object' && 'data' in data && Array.isArray(data.data)) {
+          rawVectors = data.data
+        }
+      } catch (err) {
+        throw new Error(
+          `Cloudflare Workers AI binding run failed: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+
+      if (!rawVectors) {
+        throw new Error('Unexpected response shape from Cloudflare Workers AI binding.')
+      }
+
+      if (rawVectors.length !== batch.length) {
+        throw new Error(
+          `Workers AI binding returned ${rawVectors.length} vectors for batch of ${batch.length} texts.`
+        )
+      }
+
+      return rawVectors.map((vec, idx) => {
+        if (vec.length !== this.dimensions) {
+          throw new Error(
+            `Workers AI vector at index ${idx} has ${vec.length} dimensions (expected ${this.dimensions}).`
+          )
+        }
+        for (const val of vec) {
+          if (!Number.isFinite(val)) {
+            throw new Error(
+              `Workers AI vector at index ${idx} contains invalid non-finite numerical component: ${val}`
+            )
+          }
+        }
+        return [...vec]
+      })
+    }
+
     const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/ai/run/${this.modelId}`
     let attempt = 0
     let lastError: Error | null = null
