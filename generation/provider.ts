@@ -1,0 +1,347 @@
+/**
+ * Arca Architecture Generation Providers (Phase 6)
+ *
+ * Implements text generation against Cloudflare Workers AI with:
+ * - Native Workers AI binding (env.AI) for production edge runtime
+ * - Cloudflare REST API fallback for Node.js / CLI execution
+ * - Deterministic MockGenerationProvider for offline unit tests
+ */
+
+import type {
+  GenerationPrompt,
+  GenerationProvider,
+  GenerationProviderOptions,
+  WorkersAIGenerationConfig,
+} from './types.ts'
+import { GenerationProviderError } from './types.ts'
+
+export const DEFAULT_GENERATION_MODEL = '@cf/meta/llama-3.1-8b-instruct'
+export const DEFAULT_TIMEOUT_MS = 30000
+export const DEFAULT_MAX_TOKENS = 4096
+export const DEFAULT_TEMPERATURE = 0.1
+
+/**
+ * Cloudflare Workers AI Text Generation Provider.
+ * Supports native edge bindings and REST API invocation with timeout and error handling.
+ */
+export class CloudflareWorkersAIGenerationProvider implements GenerationProvider {
+  readonly modelId: string
+  private readonly config: WorkersAIGenerationConfig
+  private readonly timeoutMs: number
+
+  constructor(config: WorkersAIGenerationConfig) {
+    this.modelId = config.modelId ?? DEFAULT_GENERATION_MODEL
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+
+    if ('binding' in config) {
+      if (!config.binding) {
+        throw new GenerationProviderError('Invalid Cloudflare Workers AI binding provided.')
+      }
+      this.config = config
+    } else {
+      if (!config.accountId?.trim() || !config.apiToken?.trim()) {
+        throw new GenerationProviderError(
+          'Missing Cloudflare Workers AI credentials (accountId and apiToken required for REST).'
+        )
+      }
+      this.config = config
+    }
+  }
+
+  async generate(
+    prompt: GenerationPrompt,
+    options?: GenerationProviderOptions
+  ): Promise<string> {
+    const model = options?.modelId ?? this.modelId
+    const maxTokens = options?.maxTokens ?? DEFAULT_MAX_TOKENS
+    const temperature = options?.temperature ?? DEFAULT_TEMPERATURE
+    const timeoutMs = options?.timeoutMs ?? this.timeoutMs
+
+    const messages = [
+      { role: 'system', content: prompt.systemPrompt },
+      { role: 'user', content: prompt.userPrompt },
+    ]
+
+    // Path 1: Native Cloudflare Worker Binding
+    if ('binding' in this.config) {
+      let timerId: ReturnType<typeof setTimeout> | undefined
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timerId = setTimeout(
+            () =>
+              reject(
+                new GenerationProviderError(
+                  `Workers AI generation timed out after ${timeoutMs}ms.`,
+                  'SERVICE_UNAVAILABLE'
+                )
+              ),
+            timeoutMs
+          )
+        })
+
+        const runPromise = this.config.binding.run(model, {
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+        })
+
+        const res = await Promise.race([runPromise, timeoutPromise])
+
+        let outputText = ''
+        if (typeof res === 'string') {
+          outputText = res
+        } else if (res && typeof res === 'object') {
+          if ('response' in res && typeof res.response === 'string') {
+            outputText = res.response
+          } else if (
+            'result' in res &&
+            res.result &&
+            typeof res.result === 'object' &&
+            'response' in res.result &&
+            typeof res.result.response === 'string'
+          ) {
+            outputText = res.result.response
+          } else {
+            throw new GenerationProviderError(
+              'Workers AI binding returned an unexpected response structure without response text.',
+              'INTERNAL_ERROR'
+            )
+          }
+        } else {
+          throw new GenerationProviderError(
+            `Workers AI binding returned an unexpected response type: ${typeof res}.`,
+            'INTERNAL_ERROR'
+          )
+        }
+
+        if (!outputText.trim()) {
+          throw new GenerationProviderError(
+            'Workers AI binding returned an empty text response.',
+            'INTERNAL_ERROR'
+          )
+        }
+
+        return outputText
+      } catch (err) {
+        if (err instanceof GenerationProviderError) throw err
+        throw new GenerationProviderError(
+          `Workers AI binding execution failed: ${err instanceof Error ? err.message : String(err)}`,
+          'SERVICE_UNAVAILABLE'
+        )
+      } finally {
+        if (timerId !== undefined) {
+          clearTimeout(timerId)
+        }
+      }
+    }
+
+    // Path 2: Cloudflare REST API
+    const url = `https://api.cloudflare.com/client/v4/accounts/${this.config.accountId}/ai/run/${model}`
+
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.config.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'TimeoutError') {
+        throw new GenerationProviderError(
+          `Workers AI REST request timed out after ${timeoutMs}ms.`,
+          'SERVICE_UNAVAILABLE'
+        )
+      }
+      throw new GenerationProviderError(
+        `Network error during Workers AI request: ${err instanceof Error ? err.message : String(err)}`,
+        'SERVICE_UNAVAILABLE'
+      )
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '')
+      throw new GenerationProviderError(
+        `Workers AI generation failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`,
+        response.status === 429 ? 'RATE_LIMITED' : 'SERVICE_UNAVAILABLE'
+      )
+    }
+
+    let data: unknown
+    try {
+      data = await response.json()
+    } catch (err) {
+      throw new GenerationProviderError(
+        `Malformed JSON response from Workers AI: ${err instanceof Error ? err.message : String(err)}`,
+        'INTERNAL_ERROR'
+      )
+    }
+
+    const typedData = data as {
+      readonly success?: boolean
+      readonly errors?: readonly { readonly message: string }[]
+      readonly result?: { readonly response?: string }
+    }
+
+    if (typedData.success === false) {
+      const errMsg =
+        typedData.errors?.map((e) => e.message).join('; ') || 'Unknown Workers AI error'
+      throw new GenerationProviderError(`Workers AI error: ${errMsg}`, 'SERVICE_UNAVAILABLE')
+    }
+
+    const outputText = typedData.result?.response
+    if (!outputText || !outputText.trim()) {
+      throw new GenerationProviderError(
+        'Workers AI returned an empty response.',
+        'INTERNAL_ERROR'
+      )
+    }
+
+    return outputText
+  }
+}
+
+/**
+ * Deterministic Mock Generation Provider for automated testing and offline development.
+ */
+export class MockGenerationProvider implements GenerationProvider {
+  readonly modelId: string
+  readonly capturedPrompts: GenerationPrompt[] = []
+  private mockResponse?: string
+  private simulatedError?: Error
+  private delayMs = 0
+
+  constructor(options?: { readonly modelId?: string; readonly mockResponse?: string }) {
+    this.modelId = options?.modelId ?? 'mock-generation-model'
+    this.mockResponse = options?.mockResponse
+  }
+
+  setMockResponse(response: string): void {
+    this.mockResponse = response
+  }
+
+  setSimulatedError(error: Error): void {
+    this.simulatedError = error
+  }
+
+  setDelayMs(ms: number): void {
+    this.delayMs = ms
+  }
+
+  async generate(prompt: GenerationPrompt): Promise<string> {
+    this.capturedPrompts.push(prompt)
+
+    if (this.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.delayMs))
+    }
+
+    if (this.simulatedError) {
+      throw this.simulatedError
+    }
+
+    if (this.mockResponse !== undefined) {
+      return this.mockResponse
+    }
+
+    // Default valid mock architecture JSON
+    return JSON.stringify({
+      id: 'arch-mock-1',
+      title: 'Mock Distributed Architecture',
+      summary: 'A resilient, scalable microservices architecture with Kafka streaming and PostgreSQL.',
+      assumptions: ['Workload read/write ratio is 80:20', 'Multi-region active-active not required in v1'],
+      components: [
+        {
+          id: 'cmp-gateway',
+          name: 'API Gateway',
+          type: 'gateway',
+          description: 'Single entry point routing requests to downstream microservices.',
+          rationale: 'Decouples clients from internal topology and enforces rate limiting.',
+          alternatives: [{ name: 'Direct client access', rationale: 'Exposes internal services directly' }],
+          tradeOffs: ['Additional hop latency', 'Single point of failure if unclustered'],
+          citationIds: [],
+        },
+        {
+          id: 'cmp-service',
+          name: 'Core Application Service',
+          type: 'service',
+          description: 'Executes core business logic and state transitions.',
+          rationale: 'Stateless horizontally scalable compute nodes.',
+          alternatives: [{ name: 'Monolith', rationale: 'Harder to independently scale components' }],
+          tradeOffs: ['Operational complexity of service discovery'],
+          citationIds: [],
+        },
+        {
+          id: 'cmp-db',
+          name: 'PostgreSQL Database',
+          type: 'database',
+          description: 'Relational ACID persistence for transactional data.',
+          rationale: 'Strong consistency guarantees for critical entities.',
+          alternatives: [{ name: 'NoSQL document store', rationale: 'Lacks strict multi-entity transactions' }],
+          tradeOffs: ['Horizontal write scaling limits'],
+          citationIds: [],
+        },
+      ],
+      connections: [
+        {
+          id: 'conn-1',
+          sourceComponentId: 'cmp-gateway',
+          targetComponentId: 'cmp-service',
+          protocol: 'https',
+          description: 'Routes incoming client REST traffic',
+          isBidirectional: true,
+          isAsync: false,
+        },
+        {
+          id: 'conn-2',
+          sourceComponentId: 'cmp-service',
+          targetComponentId: 'cmp-db',
+          protocol: 'sql',
+          description: 'Executes transactional queries via connection pool',
+          isBidirectional: true,
+          isAsync: false,
+        },
+      ],
+      dataFlows: [
+        {
+          id: 'flow-1',
+          name: 'User Transaction Flow',
+          description: 'Client writes transaction through gateway to service and database.',
+          type: 'write',
+          componentIds: ['cmp-gateway', 'cmp-service', 'cmp-db'],
+          steps: [
+            {
+              stepNumber: 1,
+              componentId: 'cmp-gateway',
+              targetComponentId: 'cmp-service',
+              action: 'Forward authenticated payload',
+            },
+            {
+              stepNumber: 2,
+              componentId: 'cmp-service',
+              targetComponentId: 'cmp-db',
+              action: 'Commit SQL transaction',
+            },
+          ],
+        },
+      ],
+      risks: [
+        {
+          id: 'risk-1',
+          title: 'Database Connection Exhaustion',
+          category: 'bottleneck',
+          severity: 'high',
+          description: 'High burst traffic can overwhelm database connection limits.',
+          mitigation: 'Implement PgBouncer connection pooling and read replicas.',
+          affectedComponentIds: ['cmp-db'],
+        },
+      ],
+    })
+  }
+}

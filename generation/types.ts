@@ -1,0 +1,133 @@
+/**
+ * Arca Architecture Generation Types & Contracts (Phase 6)
+ *
+ * Defines contracts, provider interfaces, prompt structures, and typed errors
+ * for synthesizing grounded distributed system architectures from requirements
+ * and semantic retrieval evidence.
+ */
+
+import type { ApiErrorDetail, ApiErrorCode } from '../contracts/error.ts'
+
+export interface GenerationPrompt {
+  readonly systemPrompt: string
+  readonly userPrompt: string
+}
+
+export interface GenerationProviderOptions {
+  readonly modelId?: string
+  readonly temperature?: number
+  readonly maxTokens?: number
+  readonly timeoutMs?: number
+}
+
+/**
+ * Interface for Workers AI or mock text generation providers.
+ */
+export interface GenerationProvider {
+  readonly modelId: string
+  generate(prompt: GenerationPrompt, options?: GenerationProviderOptions): Promise<string>
+}
+
+/**
+ * Cloudflare Workers AI Text Generation Binding interface.
+ */
+export interface AiTextBinding {
+  run(
+    model: string,
+    inputs: {
+      readonly messages: readonly { readonly role: string; readonly content: string }[]
+      readonly max_tokens?: number
+      readonly temperature?: number
+    }
+  ): Promise<
+    | { readonly response?: string }
+    | { readonly result?: { readonly response?: string } }
+    | string
+    | unknown
+  >
+}
+
+export type WorkersAIGenerationConfig =
+  | {
+      readonly binding: AiTextBinding
+      readonly modelId?: string
+      readonly timeoutMs?: number
+    }
+  | {
+      readonly accountId: string
+      readonly apiToken: string
+      readonly modelId?: string
+      readonly timeoutMs?: number
+    }
+
+/**
+ * Base error for architecture generation failures.
+ */
+export class GenerationError extends Error {
+  readonly code: ApiErrorCode
+
+  constructor(message: string, code: ApiErrorCode = 'INTERNAL_ERROR') {
+    super(message)
+    this.name = 'GenerationError'
+    this.code = code
+  }
+}
+
+/**
+ * Thrown when an upstream inference provider (Workers AI / REST) encounters
+ * an HTTP error, network issue, rate limiting, or execution timeout.
+ */
+export class GenerationProviderError extends GenerationError {
+  constructor(message: string, code: ApiErrorCode = 'SERVICE_UNAVAILABLE') {
+    super(message, code)
+    this.name = 'GenerationProviderError'
+  }
+}
+
+/**
+ * Thrown when the model's text response cannot be parsed as valid JSON.
+ */
+export class GenerationParsingError extends GenerationError {
+  readonly rawText?: string
+
+  constructor(message: string, rawText?: string) {
+    super(message, 'INVALID_INPUT')
+    this.name = 'GenerationParsingError'
+    this.rawText = rawText
+  }
+}
+
+/**
+ * Thrown when the parsed model output violates the canonical architecture Zod schema.
+ */
+export class ArchitectureValidationError extends GenerationError {
+  readonly details?: readonly ApiErrorDetail[]
+
+  constructor(message: string, details?: readonly ApiErrorDetail[]) {
+    super(message, 'INVALID_INPUT')
+    this.name = 'ArchitectureValidationError'
+    this.details = details
+  }
+}
+
+/**
+ * Thrown when the generated architecture violates semantic integrity invariants
+ * (e.g. duplicate component IDs, dangling connection references, self-connections).
+ */
+export class ArchitectureIntegrityError extends GenerationError {
+  constructor(message: string) {
+    super(message, 'INVALID_INPUT')
+    this.name = 'ArchitectureIntegrityError'
+  }
+}
+
+/**
+ * Thrown when the generated architecture cites a chunk or citation ID that does
+ * not exist in the authentic retrieved knowledge base evidence.
+ */
+export class ArchitectureGroundingError extends GenerationError {
+  constructor(message: string) {
+    super(message, 'INVALID_INPUT')
+    this.name = 'ArchitectureGroundingError'
+  }
+}
