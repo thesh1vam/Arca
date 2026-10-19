@@ -1,0 +1,178 @@
+/**
+ * Arca Architecture Generator Orchestrator (Phase 6)
+ *
+ * Coordinates end-to-end architecture synthesis:
+ * Validated requirements → semantic retrieval → grounded prompt → Workers AI →
+ * structured JSON parsing → schema validation → semantic integrity checks → validated architecture.
+ */
+
+import type {
+  GenerateArchitectureRequest,
+  GenerateArchitectureResponse,
+} from '../contracts/architecture.ts'
+import type { Requirements } from '../domain/requirements.ts'
+import type { SemanticRetriever } from '../retrieval/retriever.ts'
+import type { RetrievalResult } from '../retrieval/types.ts'
+import {
+  EmbeddingGenerationError,
+  HydrationError,
+  VectorSearchError,
+} from '../retrieval/types.ts'
+import { architectureSchema } from '../validation/architecture.ts'
+import { generateArchitectureRequestSchema } from '../validation/contracts.ts'
+import { verifyArchitectureIntegrity } from './integrity.ts'
+import { parseGenerationJson } from './parser.ts'
+import { buildArchitecturePrompt } from './prompt.ts'
+import type { GenerationProvider } from './types.ts'
+import {
+  ArchitectureValidationError,
+  GenerationError,
+  GenerationProviderError,
+} from './types.ts'
+
+export interface ArchitectureGeneratorDependencies {
+  readonly retriever: SemanticRetriever
+  readonly generationProvider: GenerationProvider
+}
+
+/**
+ * Builds a natural-language search query string from structured requirements
+ * to retrieve relevant distributed systems grounding literature.
+ */
+export function buildRetrievalQueryFromRequirements(requirements: Requirements): string {
+  const parts: string[] = []
+
+  if (requirements.systemName?.trim()) {
+    parts.push(requirements.systemName.trim())
+  }
+  if (requirements.description?.trim()) {
+    parts.push(requirements.description.trim())
+  }
+
+  const functionalSummaries = requirements.functionalRequirements
+    ?.slice(0, 3)
+    .map((r) => r.description.trim())
+    .filter(Boolean)
+  if (functionalSummaries && functionalSummaries.length > 0) {
+    parts.push(functionalSummaries.join('; '))
+  }
+
+  const nonFunctionalSummaries = requirements.nonFunctionalRequirements
+    ?.slice(0, 3)
+    .map((r) => `${r.category}: ${r.description.trim()}`)
+    .filter(Boolean)
+  if (nonFunctionalSummaries && nonFunctionalSummaries.length > 0) {
+    parts.push(nonFunctionalSummaries.join('; '))
+  }
+
+  const rawQuery = parts.join(' - ')
+  // Ensure query respects Phase 5's max 2000 chars limit
+  return rawQuery.length > 1950 ? rawQuery.slice(0, 1950) : rawQuery
+}
+
+/**
+ * Primary architecture generation pipeline service.
+ */
+export class ArchitectureGenerator {
+  private readonly retriever: SemanticRetriever
+  private readonly generationProvider: GenerationProvider
+
+  constructor(deps: ArchitectureGeneratorDependencies) {
+    this.retriever = deps.retriever
+    this.generationProvider = deps.generationProvider
+  }
+
+  /**
+   * Executes the end-to-end architecture generation pipeline.
+   */
+  async generate(
+    request: GenerateArchitectureRequest
+  ): Promise<GenerateArchitectureResponse> {
+    // 1. Validate request payload against canonical request contract
+    const requestValidation = generateArchitectureRequestSchema.safeParse(request)
+    if (!requestValidation.success) {
+      const details = requestValidation.error.issues.map((i) => ({
+        field: i.path.join('.'),
+        message: i.message,
+        code: i.code,
+      }))
+      throw new ArchitectureValidationError('Invalid architecture generation request.', details)
+    }
+
+    const { requirements, options } = requestValidation.data
+
+    // 2. Semantic Retrieval from Phase 5 Knowledge Base
+    let retrievalResult: RetrievalResult
+    const queryText = buildRetrievalQueryFromRequirements(requirements)
+
+    try {
+      retrievalResult = await this.retriever.retrieve({
+        query: queryText,
+        topK: 5,
+        minScore: 0.5,
+      })
+    } catch (err) {
+      if (
+        err instanceof VectorSearchError ||
+        err instanceof HydrationError ||
+        err instanceof EmbeddingGenerationError
+      ) {
+        throw new GenerationProviderError(
+          `Semantic retrieval failed: ${err.message}`,
+          'SERVICE_UNAVAILABLE'
+        )
+      }
+      throw new GenerationError(
+        `Unexpected failure during semantic retrieval: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+
+    // 3. Construct Grounded Prompt
+    const prompt = buildArchitecturePrompt(requirements, retrievalResult, options)
+
+    // 4. Generate Structured Text Output from Model
+    const rawOutput = await this.generationProvider.generate(prompt)
+
+    // 5. Defensively Parse Output JSON
+    const parsedJson = parseGenerationJson(rawOutput)
+
+    // Ensure foundational properties are present before Zod validation
+    const candidateArchitecture = {
+      ...parsedJson,
+      id: typeof parsedJson.id === 'string' && parsedJson.id.trim()
+        ? parsedJson.id.trim()
+        : `arch-${requirements.id}`,
+      requirements, // Echoes validated user requirements
+      citations: Array.isArray(parsedJson.citations) ? parsedJson.citations : [],
+      createdAt: typeof parsedJson.createdAt === 'number' ? parsedJson.createdAt : Date.now(),
+      version: typeof parsedJson.version === 'string' ? parsedJson.version : '1.0.0',
+    }
+
+    // 6. Schema Validation with Zod architectureSchema
+    const schemaValidation = architectureSchema.safeParse(candidateArchitecture)
+    if (!schemaValidation.success) {
+      const details = schemaValidation.error.issues.map((i) => ({
+        field: i.path.join('.'),
+        message: i.message,
+        code: i.code,
+      }))
+      throw new ArchitectureValidationError(
+        'Generated architecture violated canonical schema constraints.',
+        details
+      )
+    }
+
+    // 7. Cross-Field Semantic Integrity & Citation Grounding Verification
+    const { architecture, resolvedCitations } = verifyArchitectureIntegrity(
+      schemaValidation.data,
+      requirements,
+      retrievalResult.citations
+    )
+
+    // 8. Return Validated Generation Response
+    return {
+      architecture,
+      citations: resolvedCitations,
+    }
+  }
+}
