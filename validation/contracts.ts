@@ -15,9 +15,9 @@ import type {
   GenerateArchitectureRequest,
   QaRequest,
 } from '@/contracts'
-import { architectureSchema } from './architecture'
-import { qaMessageSchema } from './qa'
-import { requirementsSchema } from './requirements'
+import { architectureSchema } from './architecture.ts'
+import { qaMessageSchema } from './qa.ts'
+import { requirementsSchema } from './requirements.ts'
 
 /**
  * Validation schema for architecture generation options.

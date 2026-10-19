@@ -22,8 +22,8 @@ import type {
   RiskCategory,
   RiskSeverity,
 } from '@/domain'
-import { citationSchema } from './citation'
-import { requirementsSchema } from './requirements'
+import { citationSchema } from './citation.ts'
+import { requirementsSchema } from './requirements.ts'
 
 /**
  * Validation schema for standardized component typology.
