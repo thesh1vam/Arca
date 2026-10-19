@@ -43,6 +43,14 @@ Arca is a production-first RAG system-design visualizer built to model, visualiz
 - Defensive JSON parsing, Zod schema validation, cross-field integrity checks (unique component IDs, valid connection endpoints, no self-loops, orphaned flow/risk checks).
 - Authoritative citation grounding: resolves citation metadata from authentic retrieval results and rejects invented citations.
 
+**Phase 7: Architecture Visualization**
+
+- Implemented pure, immutable architecture-to-graph adapter (`mapArchitectureToGraph`) mapping canonical domain models to React Flow nodes/edges.
+- Automated hierarchical Sugiyama graph layout powered by bundled ELK.js (`computeGraphLayout`) with deterministic fallback grid placement.
+- Client-side React Flow interactive canvas (`ArchitectureDiagram`) featuring zoom, pan, minimap, controls, bezier curves with protocol labels, and blueprint grid background.
+- Custom node components (`ArchitectureNodeComponent`) adhering to Stitch visual design tokens, category-coded badges, and connection handles.
+- Integrated `ArchitectureWorkspace` with Phase 2.2 state hooks (`useArchitectureState`, `useSelectionState`, `useUiState`), handling empty, loading, error, and rendered states with an interactive component inspector drawer.
+
 ---
 
 ## Getting Started
@@ -164,6 +172,14 @@ Arca
 │   ├── home/                 # System description & workspace entry feature
 │   │   ├── ArcaHome.tsx      # System prompt input canvas & curated architecture chips
 │   │   └── index.ts          # Public home export boundary
+│   ├── architecture/         # Phase 7 Architecture Visualization & Graph Canvas
+│   │   ├── types.ts          # Node, edge, presentation variants, and layout option types
+│   │   ├── adapter.ts        # Pure architecture-to-graph adapter (mapArchitectureToGraph)
+│   │   ├── layout.ts         # Automated hierarchical Sugiyama layout engine (ELK.js)
+│   │   ├── ArchitectureNodeComponent.tsx # Stitch-styled custom React Flow node
+│   │   ├── ArchitectureDiagram.tsx # Client-side interactive React Flow graph canvas
+│   │   ├── ArchitectureWorkspace.tsx # Workspace screen container with inspector drawer
+│   │   └── index.ts          # Public architecture visualization export boundary
 ├── state/                    # Phase 2.2 Application State Architecture
 │   ├── request.ts            # Reusable async lifecycle boundary (idle, pending, success, error)
 │   ├── ui.ts                 # UI presentation & navigation state (onboarding progression, screen, views)
