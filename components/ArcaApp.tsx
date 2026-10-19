@@ -8,6 +8,7 @@ import {
   OnboardingScreen3,
 } from '@/components/onboarding'
 import { ArcaHome } from '@/components/home'
+import { ArchitectureWorkspace } from '@/components/architecture'
 import { ArcaStateProvider, useUiState, type AppScreen } from '@/state'
 
 export type { AppScreen }
@@ -73,6 +74,7 @@ function ArcaAppContent() {
         />
       )}
       {currentScreen === 'home' && <ArcaHome />}
+      {currentScreen === 'workspace' && <ArchitectureWorkspace />}
     </AppShell>
   )
 }

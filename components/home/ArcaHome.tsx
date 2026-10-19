@@ -1,8 +1,19 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { TopNavBar, Footer } from '@/components/shell'
+import type { ApiResponse } from '@/contracts/error'
+import type { GenerateArchitectureResponse } from '@/contracts/architecture'
+import {
+  createErrorRequest,
+  createPendingRequest,
+  createSuccessRequest,
+  useArchitectureState,
+  useSelectionState,
+  useUiState,
+} from '@/state'
+import { architectureSchema } from '@/validation/architecture'
 
 const EXAMPLES = [
   {
@@ -28,23 +39,90 @@ const EXAMPLES = [
 export function ArcaHome() {
   const [prompt, setPrompt] = useState('')
   const [isSynthesizing, setIsSynthesizing] = useState(false)
-  const [isInitialized, setIsInitialized] = useState(false)
+  const latestRequestIdRef = useRef<number>(0)
+  const { goToWorkspace } = useUiState()
+  const { setArchitecture, clearArchitecture, setGenerationRequest } = useArchitectureState()
+  const { clearSelectedComponent } = useSelectionState()
 
   const handlePopulate = (text: string) => {
     setPrompt(text)
   }
 
-  const handleSubmit = () => {
-    if (!prompt.trim()) return
+  const handleSubmit = async () => {
+    if (!prompt.trim() || isSynthesizing) return
 
+    const reqStartedAt = Date.now()
+    latestRequestIdRef.current = reqStartedAt
     setIsSynthesizing(true)
-    setTimeout(() => {
-      setIsSynthesizing(false)
-      setIsInitialized(true)
-      setTimeout(() => {
-        setIsInitialized(false)
-      }, 2000)
-    }, 600)
+
+    // Clear any prior architecture and selection so failed generations never present stale models
+    clearArchitecture()
+    clearSelectedComponent()
+    setGenerationRequest(createPendingRequest())
+    goToWorkspace()
+
+    try {
+      const res = await fetch('/api/architecture/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requirements: {
+            id: `req-${reqStartedAt}`,
+            systemName: prompt.slice(0, 60).trim(),
+            description: prompt.trim(),
+            functionalRequirements: [],
+            nonFunctionalRequirements: [],
+            constraints: [],
+            assumptions: [],
+          },
+        }),
+      })
+
+      // Guard against stale response if a newer submission was made
+      if (latestRequestIdRef.current !== reqStartedAt) {
+        return
+      }
+
+      const data = (await res.json()) as ApiResponse<GenerateArchitectureResponse>
+      if (data.success && data.data?.architecture) {
+        // Validate response payload against canonical architecture schema
+        const validation = architectureSchema.safeParse(data.data.architecture)
+        if (validation.success) {
+          setArchitecture(validation.data)
+          setGenerationRequest(createSuccessRequest(reqStartedAt))
+        } else {
+          clearArchitecture()
+          setGenerationRequest(
+            createErrorRequest(
+              'Generated architecture failed schema validation.',
+              reqStartedAt
+            )
+          )
+        }
+      } else {
+        clearArchitecture()
+        const errorMsg =
+          !data.success && data.error?.message
+            ? data.error.message
+            : 'Failed to synthesize architecture.'
+        setGenerationRequest(createErrorRequest(errorMsg, reqStartedAt))
+      }
+    } catch (err) {
+      if (latestRequestIdRef.current !== reqStartedAt) {
+        return
+      }
+      clearArchitecture()
+      setGenerationRequest(
+        createErrorRequest(
+          err instanceof Error ? err.message : 'Network error during architecture generation.',
+          reqStartedAt
+        )
+      )
+    } finally {
+      if (latestRequestIdRef.current === reqStartedAt) {
+        setIsSynthesizing(false)
+      }
+    }
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -170,13 +248,6 @@ export function ArcaHome() {
                       <span>Synthesizing...</span>
                       <span className="material-symbols-outlined text-[16px] animate-spin" data-icon="sync">
                         sync
-                      </span>
-                    </>
-                  ) : isInitialized ? (
-                    <>
-                      <span>Initialized</span>
-                      <span className="material-symbols-outlined text-[16px]" data-icon="check">
-                        check
                       </span>
                     </>
                   ) : (
