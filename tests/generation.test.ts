@@ -1,0 +1,749 @@
+/**
+ * Arca Architecture Generation Unit & Integration Tests (Phase 6)
+ *
+ * Validates the complete architecture generation pipeline using deterministic
+ * mock retrieval and generation providers:
+ * - Valid architecture generation with grounded citations
+ * - Retrieval errors and empty retrieval handling
+ * - Provider failures, timeouts, and malformed responses
+ * - Defensive JSON parsing and schema violation rejections
+ * - Duplicate component IDs, dangling connections, and self-connection integrity
+ * - Ungrounded citation detection and authoritative citation resolution
+ * - API route request validation and canonical error mapping
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import type { Requirements } from '../domain/requirements.ts'
+import {
+  ArchitectureGenerator,
+  ArchitectureGroundingError,
+  ArchitectureIntegrityError,
+  ArchitectureValidationError,
+  buildArchitecturePrompt,
+  buildRetrievalQueryFromRequirements,
+  CloudflareWorkersAIGenerationProvider,
+  GenerationParsingError,
+  GenerationProviderError,
+  MockGenerationProvider,
+  parseGenerationJson,
+  verifyArchitectureIntegrity,
+} from '../generation/index.ts'
+import { MockEmbeddingProvider } from '../ingestion/embeddings.ts'
+import {
+  MockChunkHydrationProvider,
+  MockVectorSearchProvider,
+  SemanticRetriever,
+  VectorSearchError,
+} from '../retrieval/index.ts'
+import { POST } from '../app/api/architecture/generate/route.ts'
+
+function createSampleRequirements(overrides?: Partial<Requirements>): Requirements {
+  return {
+    id: 'req-sample-1',
+    systemName: 'High-Throughput Telemetry Platform',
+    description: 'Ingests, partitions, and persists real-time IoT metrics at 100k events/sec.',
+    functionalRequirements: [
+      { id: 'fn-1', description: 'Accept incoming telemetry over HTTPS and WebSocket', priority: 'must-have' },
+      { id: 'fn-2', description: 'Persist time-series data in partitioned append-only storage', priority: 'must-have' },
+    ],
+    nonFunctionalRequirements: [
+      { id: 'nfn-1', category: 'throughput', description: 'Ingest 100k events per second', target: '100,000 eps' },
+      { id: 'nfn-2', category: 'latency', description: 'P99 ingestion latency under 50ms', target: '<50ms' },
+    ],
+    constraints: [
+      { id: 'con-1', description: 'Deploy on Cloudflare Workers edge nodes', category: 'technical' },
+    ],
+    assumptions: ['Sensors transmit valid JSON payloads'],
+    ...overrides,
+  }
+}
+
+function setupMockRetriever() {
+  const embeddingProvider = new MockEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // Register authentic knowledge chunk in mock retrieval
+  hydrationProvider.registerChunk({
+    chunkId: 'chk-dynamo-001',
+    documentId: 'doc-amazon-dynamo',
+    sourceId: 'src-amazon-dynamo-2007',
+    sourceTitle: 'Amazon Dynamo (2007)',
+    sectionTitle: 'Consistent Hashing and Partitioning',
+    canonicalUrl: 'https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf',
+    publisher: 'Amazon.com, Inc.',
+    sourceType: 'paper',
+    content: 'Dynamo relies on consistent hashing to partition and replicate data across nodes.',
+    contentHash: 'hash-dynamo-001',
+    tokenCount: 15,
+  })
+
+  // Register vector in mock Vectorize index
+  vectorSearchProvider.registerRecord(
+    'chk-dynamo-001',
+    new Array(768).fill(0.1),
+    { sourceId: 'src-amazon-dynamo-2007', documentId: 'doc-amazon-dynamo' }
+  )
+
+  // Configure search to return chk-dynamo-001 with high similarity score >= 0.5 threshold
+  vectorSearchProvider.search = async () => [
+    {
+      id: 'chk-dynamo-001',
+      score: 0.95,
+      metadata: { sourceId: 'src-amazon-dynamo-2007', documentId: 'doc-amazon-dynamo' },
+    },
+  ]
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  return { retriever, vectorSearchProvider, hydrationProvider }
+}
+
+test('buildRetrievalQueryFromRequirements synthesizes bounded query text', () => {
+  const reqs = createSampleRequirements()
+  const query = buildRetrievalQueryFromRequirements(reqs)
+
+  assert.ok(query.includes('High-Throughput Telemetry Platform'))
+  assert.ok(query.includes('Ingests, partitions, and persists'))
+  assert.ok(query.includes('Accept incoming telemetry'))
+  assert.ok(query.length <= 1950)
+})
+
+test('buildArchitecturePrompt formats requirements, options, and retrieved evidence deterministically', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const retrievalResult = await retriever.retrieve('telemetry streaming')
+
+  const prompt = buildArchitecturePrompt(reqs, retrievalResult, {
+    targetEnvironment: 'cloudflare-workers',
+    primaryOptimization: 'high-availability',
+  })
+
+  assert.ok(prompt.systemPrompt.includes("Arca's principal distributed systems architect"))
+  assert.ok(prompt.userPrompt.includes('=== SYSTEM REQUIREMENTS ==='))
+  assert.ok(prompt.userPrompt.includes('High-Throughput Telemetry Platform'))
+  assert.ok(prompt.userPrompt.includes('Target Environment: cloudflare-workers'))
+  assert.ok(prompt.userPrompt.includes('Primary Optimization Goal: high-availability'))
+  assert.ok(prompt.userPrompt.includes('=== RETRIEVED KNOWLEDGE BASE EVIDENCE ==='))
+  assert.ok(prompt.userPrompt.includes('chk-dynamo-001'))
+})
+
+test('parseGenerationJson extracts JSON object and strips markdown code fences', () => {
+  // Plain JSON
+  const plain = parseGenerationJson('{"title": "Test Arch"}')
+  assert.equal(plain.title, 'Test Arch')
+
+  // Wrapped in markdown codeblock
+  const markdownWrapped = parseGenerationJson('```json\n{"title": "Markdown Arch"}\n```')
+  assert.equal(markdownWrapped.title, 'Markdown Arch')
+
+  // Conversational prefix and suffix
+  const conversational = parseGenerationJson('Here is your architecture:\n{"title": "Padded Arch"}\nHope this helps!')
+  assert.equal(conversational.title, 'Padded Arch')
+
+  // Rejects empty text
+  assert.throws(() => parseGenerationJson('   \n  '), GenerationParsingError)
+
+  // Rejects invalid JSON
+  assert.throws(() => parseGenerationJson('{ unclosed json'), GenerationParsingError)
+
+  // Rejects JSON arrays
+  assert.throws(() => parseGenerationJson('[{"not": "an object"}]'), GenerationParsingError)
+})
+
+test('ArchitectureGenerator executes end-to-end architecture generation with grounded citations', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  // Configure mock LLM to return valid architecture referencing the authentic retrieved chunk
+  generationProvider.setMockResponse(
+    JSON.stringify({
+      id: 'arch-telemetry-1',
+      title: 'High-Throughput Telemetry Platform Architecture',
+      summary: 'Edge-native telemetry ingestion and partitioned storage.',
+      assumptions: ['Clients retry on 503', 'Payload size under 1MB'],
+      components: [
+        {
+          id: 'cmp-edge-gateway',
+          name: 'Cloudflare Worker Gateway',
+          type: 'gateway',
+          description: 'Terminates client connections and validates schemas at the edge.',
+          rationale: 'Lowest latency edge termination without origin load.',
+          alternatives: [{ name: 'Centralized ALB', rationale: 'Higher regional latency' }],
+          tradeOffs: ['Memory limits per request'],
+          citationIds: ['chk-dynamo-001'],
+        },
+        {
+          id: 'cmp-queue',
+          name: 'Partitioned Message Queue',
+          type: 'queue',
+          description: 'Buffers telemetry batches before persistence.',
+          rationale: 'Absorbs spiky ingest workloads.',
+          alternatives: [{ name: 'Synchronous write', rationale: 'Direct database bottleneck' }],
+          tradeOffs: ['Eventual consistency lag'],
+          citationIds: ['chk-dynamo-001'],
+        },
+      ],
+      connections: [
+        {
+          id: 'conn-1',
+          sourceComponentId: 'cmp-edge-gateway',
+          targetComponentId: 'cmp-queue',
+          protocol: 'https',
+          description: 'Enqueues validated batches',
+          isBidirectional: false,
+          isAsync: true,
+        },
+      ],
+      dataFlows: [
+        {
+          id: 'flow-1',
+          name: 'Telemetry Ingest Flow',
+          description: 'Ingests and buffers telemetry',
+          type: 'write',
+          componentIds: ['cmp-edge-gateway', 'cmp-queue'],
+          steps: [
+            {
+              stepNumber: 1,
+              componentId: 'cmp-edge-gateway',
+              targetComponentId: 'cmp-queue',
+              action: 'Enqueue payload batch',
+            },
+          ],
+        },
+      ],
+      risks: [
+        {
+          id: 'risk-1',
+          title: 'Buffer Overflow',
+          category: 'bottleneck',
+          severity: 'medium',
+          description: 'Queue backlog can grow if downstream persistence slows down.',
+          mitigation: 'Implement backpressure and dead-letter queues.',
+          affectedComponentIds: ['cmp-queue'],
+        },
+      ],
+    })
+  )
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  const response = await generator.generate({ requirements: reqs })
+
+  assert.ok(response.architecture)
+  assert.equal(response.architecture.id, 'arch-telemetry-1')
+  assert.equal(response.architecture.components.length, 2)
+  assert.equal(response.architecture.connections.length, 1)
+
+  // Verify requirements preservation
+  assert.equal(response.architecture.requirements.id, reqs.id)
+  assert.equal(response.architecture.requirements.systemName, reqs.systemName)
+
+  // Verify grounded citations
+  assert.equal(response.citations.length, 1)
+  const citation = response.citations[0]
+  assert.ok(citation)
+  assert.equal(citation.id, 'chk-dynamo-001')
+  assert.equal(citation.sourceTitle, 'Amazon Dynamo (2007)')
+  assert.equal(citation.author, 'Amazon.com, Inc.')
+  assert.equal(
+    citation.metadata?.canonicalUrl,
+    'https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf'
+  )
+})
+
+test('ArchitectureGenerator handles empty retrieval results gracefully with empty citations', async () => {
+  const reqs = createSampleRequirements()
+  const embeddingProvider = new MockEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider() // Empty index
+  const hydrationProvider = new MockChunkHydrationProvider() // Empty D1
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  const generationProvider = new MockGenerationProvider()
+  generationProvider.setMockResponse(
+    JSON.stringify({
+      id: 'arch-empty-retrieval',
+      title: 'Empty Retrieval Architecture',
+      summary: 'Standard architecture when no literature matches.',
+      assumptions: ['Operating under default assumptions without grounding citations'],
+      components: [
+        {
+          id: 'cmp-1',
+          name: 'Simple Service',
+          type: 'service',
+          description: 'Handles generic compute.',
+          rationale: 'Standard service pattern.',
+          alternatives: [],
+          tradeOffs: [],
+          citationIds: [],
+        },
+      ],
+      connections: [],
+      dataFlows: [],
+      risks: [],
+    })
+  )
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  const response = await generator.generate({ requirements: reqs })
+  assert.equal(response.architecture.components.length, 1)
+  assert.equal(response.citations.length, 0)
+  assert.ok(
+    response.architecture.assumptions.some((a) =>
+      a.includes('No direct knowledge-base evidence was retrieved')
+    )
+  )
+})
+
+test('ArchitectureGenerator surfaces retrieval provider errors as SERVICE_UNAVAILABLE', async () => {
+  const reqs = createSampleRequirements()
+  const embeddingProvider = new MockEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  // Force vector search provider to throw VectorSearchError
+  vectorSearchProvider.search = async () => {
+    throw new VectorSearchError('Vectorize index unavailable')
+  }
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  const generationProvider = new MockGenerationProvider()
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  await assert.rejects(async () => {
+    await generator.generate({ requirements: reqs })
+  }, (err: unknown) => {
+    assert.ok(err instanceof GenerationProviderError)
+    assert.equal(err.code, 'SERVICE_UNAVAILABLE')
+    assert.ok(err.message.includes('Vectorize index unavailable'))
+    return true
+  })
+})
+
+test('ArchitectureGenerator rejects ungrounded citation IDs not in retrieved evidence', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever() // Contains only 'chk-dynamo-001'
+  const generationProvider = new MockGenerationProvider()
+
+  // Model invents 'chk-hallucinated-999'
+  generationProvider.setMockResponse(
+    JSON.stringify({
+      id: 'arch-hallucinated',
+      title: 'Hallucinated Architecture',
+      summary: 'Tries to cite non-existent evidence.',
+      assumptions: [],
+      components: [
+        {
+          id: 'cmp-1',
+          name: 'Fake Component',
+          type: 'service',
+          description: 'Uses fabricated citation.',
+          rationale: 'No justification.',
+          alternatives: [],
+          tradeOffs: [],
+          citationIds: ['chk-hallucinated-999'], // UNGROUNDED!
+        },
+      ],
+      connections: [],
+      dataFlows: [],
+      risks: [],
+    })
+  )
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  await assert.rejects(async () => {
+    await generator.generate({ requirements: reqs })
+  }, ArchitectureGroundingError)
+})
+
+test('verifyArchitectureIntegrity rejects duplicate component IDs', () => {
+  const reqs = createSampleRequirements()
+  const invalidArch = {
+    id: 'arch-dup',
+    title: 'Duplicate Arch',
+    summary: 'Has duplicate component IDs.',
+    assumptions: [],
+    requirements: reqs,
+    components: [
+      {
+        id: 'cmp-dup-1',
+        name: 'Service A',
+        type: 'service' as const,
+        description: 'First service',
+        rationale: '...',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: [],
+      },
+      {
+        id: 'cmp-dup-1', // DUPLICATE!
+        name: 'Service B',
+        type: 'service' as const,
+        description: 'Second service',
+        rationale: '...',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: [],
+      },
+    ],
+    connections: [],
+    dataFlows: [],
+    risks: [],
+    citations: [],
+  }
+
+  assert.throws(() => {
+    verifyArchitectureIntegrity(invalidArch, reqs, [])
+  }, /Duplicate component ID "cmp-dup-1"/)
+})
+
+test('verifyArchitectureIntegrity rejects dangling connection references', () => {
+  const reqs = createSampleRequirements()
+  const invalidArch = {
+    id: 'arch-dangling',
+    title: 'Dangling Connection Arch',
+    summary: 'References non-existent component.',
+    assumptions: [],
+    requirements: reqs,
+    components: [
+      {
+        id: 'cmp-1',
+        name: 'Service 1',
+        type: 'service' as const,
+        description: 'Valid service',
+        rationale: '...',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: [],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-1',
+        sourceComponentId: 'cmp-1',
+        targetComponentId: 'cmp-ghost', // DANGLING!
+        description: 'Points to ghost component',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+    citations: [],
+  }
+
+  assert.throws(() => {
+    verifyArchitectureIntegrity(invalidArch, reqs, [])
+  }, ArchitectureIntegrityError)
+})
+
+test('verifyArchitectureIntegrity rejects self-connections', () => {
+  const reqs = createSampleRequirements()
+  const invalidArch = {
+    id: 'arch-self-conn',
+    title: 'Self Connection Arch',
+    summary: 'Component loops back into itself.',
+    assumptions: [],
+    requirements: reqs,
+    components: [
+      {
+        id: 'cmp-1',
+        name: 'Service 1',
+        type: 'service' as const,
+        description: 'Self-loop service',
+        rationale: '...',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: [],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-1',
+        sourceComponentId: 'cmp-1',
+        targetComponentId: 'cmp-1', // SELF-CONNECTION!
+        description: 'Disallowed self-loop',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+    citations: [],
+  }
+
+  assert.throws(() => {
+    verifyArchitectureIntegrity(invalidArch, reqs, [])
+  }, ArchitectureIntegrityError)
+})
+
+test('ArchitectureGenerator rejects model outputs violating Zod schema constraints', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  // Missing required 'type' and 'description'
+  generationProvider.setMockResponse(
+    JSON.stringify({
+      id: 'arch-invalid-schema',
+      title: 'Invalid Schema Arch',
+      summary: 'Missing required component fields.',
+      assumptions: [],
+      components: [
+        {
+          id: 'cmp-1',
+          name: 'Broken Component',
+          // type is missing!
+        },
+      ],
+      connections: [],
+      dataFlows: [],
+      risks: [],
+    })
+  )
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  await assert.rejects(async () => {
+    await generator.generate({ requirements: reqs })
+  }, ArchitectureValidationError)
+})
+
+test('CloudflareWorkersAIGenerationProvider works with native binding and handles timeout', async () => {
+  let capturedModel = ''
+  const mockAiBinding = {
+    async run(model: string, inputs: { messages: readonly { role: string; content: string }[] }) {
+      capturedModel = model
+      assert.ok(inputs.messages.length >= 2)
+      return { response: '{"mock": "binding-response"}' }
+    },
+  }
+
+  const provider = new CloudflareWorkersAIGenerationProvider({
+    binding: mockAiBinding,
+  })
+
+  const text = await provider.generate({
+    systemPrompt: 'System',
+    userPrompt: 'User',
+  })
+
+  assert.equal(capturedModel, '@cf/meta/llama-3.1-8b-instruct')
+  assert.equal(text, '{"mock": "binding-response"}')
+
+  // Test timeout handling
+  const slowBinding = {
+    async run() {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return { response: 'late' }
+    },
+  }
+
+  const timeoutProvider = new CloudflareWorkersAIGenerationProvider({
+    binding: slowBinding,
+    timeoutMs: 10,
+  })
+
+  await assert.rejects(async () => {
+    await timeoutProvider.generate({ systemPrompt: 'Sys', userPrompt: 'Usr' })
+  }, /timed out/)
+})
+
+test('POST /api/architecture/generate handles invalid JSON and schema validation failures', async () => {
+  // 1. Malformed JSON request body
+  const malformedReq = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{ invalid json',
+  })
+  const malformedRes = await POST(malformedReq)
+  assert.equal(malformedRes.status, 400)
+  const malformedData = (await malformedRes.json()) as { success: boolean; error: { code: string; message: string } }
+  assert.equal(malformedData.success, false)
+  assert.equal(malformedData.error.code, 'INVALID_INPUT')
+  assert.ok(malformedData.error.message.includes('Malformed JSON'))
+
+  // 2. Schema violation: missing required systemName
+  const invalidPayloadReq = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requirements: {
+        id: 'req-bad',
+        // systemName missing!
+        description: 'Missing system name',
+        functionalRequirements: [],
+        nonFunctionalRequirements: [],
+        constraints: [],
+        assumptions: [],
+      },
+    }),
+  })
+  const invalidRes = await POST(invalidPayloadReq)
+  assert.equal(invalidRes.status, 400)
+  const invalidData = (await invalidRes.json()) as { success: boolean; error: { code: string; details: unknown[] } }
+  assert.equal(invalidData.success, false)
+  assert.equal(invalidData.error.code, 'INVALID_INPUT')
+  assert.ok(Array.isArray(invalidData.error.details))
+
+  // 3. Unconfigured environment error (neither bindings nor credentials present)
+  const validReq = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requirements: createSampleRequirements(),
+    }),
+  })
+
+  const savedAccountId = process.env.CLOUDFLARE_ACCOUNT_ID
+  const savedToken = process.env.CLOUDFLARE_API_TOKEN
+  delete process.env.CLOUDFLARE_ACCOUNT_ID
+  delete process.env.CLOUDFLARE_API_TOKEN
+
+  try {
+    const unconfiguredRes = await POST(validReq)
+    assert.equal(unconfiguredRes.status, 503)
+    const unconfiguredData = (await unconfiguredRes.json()) as { success: boolean; error: { code: string } }
+    assert.equal(unconfiguredData.success, false)
+    assert.equal(unconfiguredData.error.code, 'SERVICE_UNAVAILABLE')
+  } finally {
+    if (savedAccountId) process.env.CLOUDFLARE_ACCOUNT_ID = savedAccountId
+    if (savedToken) process.env.CLOUDFLARE_API_TOKEN = savedToken
+  }
+
+  // 4. Request size bound enforcement (HTTP 413)
+  const oversizedReq = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '150000',
+    },
+    body: JSON.stringify({
+      requirements: createSampleRequirements(),
+    }),
+  })
+  const oversizedRes = await POST(oversizedReq)
+  assert.equal(oversizedRes.status, 413)
+  const oversizedData = (await oversizedRes.json()) as { success: boolean; error: { code: string; message: string } }
+  assert.equal(oversizedData.success, false)
+  assert.ok(oversizedData.error.message.includes('maximum allowed size'))
+})
+
+test('verifyArchitectureIntegrity rejects ungrounded sourceChunkIds on components', () => {
+  const reqs = createSampleRequirements()
+  const architecture = {
+    id: 'arch-ungrounded-chunk',
+    title: 'Ungrounded Chunk Arch',
+    summary: 'Summary',
+    assumptions: [],
+    requirements: reqs,
+    components: [
+      {
+        id: 'cmp-1',
+        name: 'Component 1',
+        type: 'service' as const,
+        description: 'Description',
+        rationale: 'Rationale',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: [],
+        sourceChunkIds: ['invented-chunk-xyz'],
+      },
+    ],
+    connections: [],
+    dataFlows: [],
+    risks: [],
+    citations: [],
+  }
+
+  assert.throws(() => {
+    verifyArchitectureIntegrity(architecture, reqs, [])
+  }, (err: unknown) => {
+    assert.ok(err instanceof ArchitectureGroundingError)
+    assert.ok(err.message.includes('invented-chunk-xyz'))
+    return true
+  })
+})
+
+test('parseGenerationJson rejects oversized and unexpected output formats', () => {
+  // 1. Non-string input
+  assert.throws(() => {
+    // @ts-expect-error test invalid type
+    parseGenerationJson(12345)
+  }, (err: unknown) => {
+    assert.ok(err instanceof GenerationParsingError)
+    assert.ok(err.message.includes('non-string'))
+    return true
+  })
+
+  // 2. Oversized input (>100,000 characters)
+  const hugeText = '{"a": "' + 'x'.repeat(105_000) + '"}'
+  assert.throws(() => {
+    parseGenerationJson(hugeText)
+  }, (err: unknown) => {
+    assert.ok(err instanceof GenerationParsingError)
+    assert.ok(err.message.includes('maximum allowed size'))
+    return true
+  })
+
+  // 3. Array output preceded by explanatory text
+  const arrayWithPrefix = 'Here are the components:\n[{"id": "cmp-1"}]'
+  assert.throws(() => {
+    parseGenerationJson(arrayWithPrefix)
+  }, (err: unknown) => {
+    assert.ok(err instanceof GenerationParsingError)
+    assert.ok(err.message.includes('must be a JSON object, but received an array'))
+    return true
+  })
+})
+
+test('CloudflareWorkersAIGenerationProvider rejects unexpected object response structures', async () => {
+  const weirdBinding = {
+    async run() {
+      // Returns object without response string
+      return { unexpectedField: 12345 }
+    },
+  }
+
+  const provider = new CloudflareWorkersAIGenerationProvider({
+    binding: weirdBinding,
+  })
+
+  await assert.rejects(async () => {
+    await provider.generate({ systemPrompt: 'Sys', userPrompt: 'Usr' })
+  }, (err: unknown) => {
+    assert.ok(err instanceof GenerationProviderError)
+    assert.equal(err.code, 'INTERNAL_ERROR')
+    assert.ok(err.message.includes('unexpected response structure'))
+    return true
+  })
+})
+
