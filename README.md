@@ -28,6 +28,21 @@ Arca is a production-first RAG system-design visualizer built to model, visualiz
 - Live health endpoint implemented: `GET /api/health` returning `{ "status": "ok", "service": "arca" }`.
 - Strict type-checking, linting, Next.js production build, OpenNext worker bundling, and Wrangler dry-run validations passing.
 
+**Phases 2–5: Domain, Contracts, Knowledge Base, Ingestion, & Semantic Retrieval**
+
+- Established canonical domain models for requirements, architectures, citations, and Q&A.
+- Implemented Zod schemas and API contracts for runtime safety and error mapping.
+- Curated authoritative knowledge catalogue and offline ingestion pipeline for Cloudflare D1/Vectorize.
+- Built production semantic retrieval layer with cosine vector search, D1 hydration, and authentic citations.
+
+**Phase 6: Architecture Generation**
+
+- Implemented end-to-end architecture generation pipeline (`POST /api/architecture/generate`).
+- Grounded prompt synthesis using Phase 5 retrieved evidence and anti-hallucination constraints.
+- Cloudflare Workers AI integration (`@cf/meta/llama-3.1-8b-instruct`) with native edge binding and REST fallback.
+- Defensive JSON parsing, Zod schema validation, cross-field integrity checks (unique component IDs, valid connection endpoints, no self-loops, orphaned flow/risk checks).
+- Authoritative citation grounding: resolves citation metadata from authentic retrieval results and rejects invented citations.
+
 ---
 
 ## Getting Started
@@ -124,6 +139,9 @@ npm run deploy
 Arca
 ├── app/
 │   ├── api/
+│   │   ├── architecture/
+│   │   │   └── generate/
+│   │   │       └── route.ts  # Architecture generation endpoint (/api/architecture/generate)
 │   │   └── health/
 │   │       └── route.ts      # Cloudflare Worker / Next.js edge route handler (/api/health)
 │   ├── globals.css           # Tailwind base styles and Stitch design tokens
@@ -201,6 +219,14 @@ Arca
 │   ├── context.ts            # Context deduplication, filtering, source diversity & token budget
 │   ├── retriever.ts          # End-to-end SemanticRetriever orchestrator
 │   └── index.ts              # Public retrieval export boundary
+├── generation/               # Phase 6 Architecture Generation Pipeline
+│   ├── types.ts              # Generation prompt, provider, and error hierarchy types
+│   ├── prompt.ts             # Deterministic prompt builder with grounding & anti-hallucination
+│   ├── parser.ts             # Defensive JSON parser with markdown fence stripping
+│   ├── integrity.ts          # Cross-field topology checks & authentic citation grounding
+│   ├── provider.ts           # Cloudflare Workers AI client & mock generation provider
+│   ├── generator.ts          # End-to-end ArchitectureGenerator orchestrator
+│   └── index.ts              # Public generation export boundary
 ├── migrations/               # Cloudflare D1 SQL Migrations
 │   └── 0001_initial_knowledge_base.sql # D1 schema for documents and chunks
 ├── public/
