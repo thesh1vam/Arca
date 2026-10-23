@@ -11,11 +11,13 @@ import { z } from 'zod'
 import type {
   ComponentExplanationFocus,
   ExplainComponentRequest,
+  ExplainComponentResponse,
   GenerateArchitectureOptions,
   GenerateArchitectureRequest,
   QaRequest,
 } from '@/contracts'
 import { architectureSchema } from './architecture.ts'
+import { citationSchema } from './citation.ts'
 import { qaMessageSchema } from './qa.ts'
 import { requirementsSchema } from './requirements.ts'
 
@@ -55,7 +57,18 @@ export const explainComponentRequestSchema: z.ZodType<ExplainComponentRequest> =
   componentId: z.string().min(1, 'Target componentId cannot be empty'),
   architecture: architectureSchema,
   focus: componentExplanationFocusSchema.optional(),
-  query: z.string().optional(),
+  query: z.string().max(1000, 'Query cannot exceed 1000 characters').optional(),
+  forceGeneration: z.boolean().optional(),
+})
+
+/**
+ * Validation schema for component explanation responses (POST /api/component/explain).
+ */
+export const explainComponentResponseSchema: z.ZodType<ExplainComponentResponse> = z.object({
+  componentId: z.string().min(1, 'Component id cannot be empty'),
+  explanation: z.string().min(1, 'Explanation content cannot be empty'),
+  citations: z.array(citationSchema),
+  relatedComponentIds: z.array(z.string()).optional(),
 })
 
 /**
@@ -74,5 +87,6 @@ export const qaRequestSchema: z.ZodType<QaRequest> = z.object({
  */
 export type ValidatedGenerateArchitectureRequest = z.infer<typeof generateArchitectureRequestSchema>
 export type ValidatedExplainComponentRequest = z.infer<typeof explainComponentRequestSchema>
+export type ValidatedExplainComponentResponse = z.infer<typeof explainComponentResponseSchema>
 export type ValidatedQaRequest = z.infer<typeof qaRequestSchema>
 
