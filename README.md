@@ -39,7 +39,7 @@ Arca is a production-first RAG system-design visualizer built to model, visualiz
 
 - Implemented end-to-end architecture generation pipeline (`POST /api/architecture/generate`).
 - Grounded prompt synthesis using Phase 5 retrieved evidence and anti-hallucination constraints.
-- Cloudflare Workers AI integration (`@cf/meta/llama-3.1-8b-instruct`) with native edge binding and REST fallback.
+- Cloudflare Workers AI integration (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) with native edge binding and REST fallback.
 - Defensive JSON parsing, Zod schema validation, cross-field integrity checks (unique component IDs, valid connection endpoints, no self-loops, orphaned flow/risk checks).
 - Authoritative citation grounding: resolves citation metadata from authentic retrieval results and rejects invented citations.
 
@@ -50,6 +50,14 @@ Arca is a production-first RAG system-design visualizer built to model, visualiz
 - Client-side React Flow interactive canvas (`ArchitectureDiagram`) featuring zoom, pan, minimap, controls, bezier curves with protocol labels, and blueprint grid background.
 - Custom node components (`ArchitectureNodeComponent`) adhering to Stitch visual design tokens, category-coded badges, and connection handles.
 - Integrated `ArchitectureWorkspace` with Phase 2.2 state hooks (`useArchitectureState`, `useSelectionState`, `useUiState`), handling empty, loading, error, and rendered states with an interactive component inspector drawer.
+
+**Phase 8: Explanations + Citations**
+
+- Zero-LLM architecture context reuse fast-path (`canReuseArchitectureContext`, `buildExplanationFromArchitectureContext`) avoiding redundant inference calls when existing validated architecture context is complete.
+- Retrieval-backed component explanation pipeline (`POST /api/component/explain`, `ComponentExplainer`, `buildRetrievalQueryForComponent`).
+- Grounded prompt construction synthesizing component purpose, selection rationale, alternatives considered, operational trade-offs, and evidence scarcity disclosures.
+- Authoritative citation resolution: strictly verifies and resolves citations against D1-backed retrieval results and canonical architecture citations, dropping hallucinated citations without fabricating fallbacks.
+- Stitch-aligned interactive `ComponentInspector` drawer in `ArchitectureWorkspace` with authentic citation links, focus pill selector, query input, deep analysis trigger, related component navigation chips, and resilient loading/error/retry states.
 
 ---
 
@@ -65,6 +73,28 @@ Arca is a production-first RAG system-design visualizer built to model, visualiz
 ```bash
 npm install
 ```
+
+### Runtime Execution Modes & Environment Configuration
+
+Arca supports two operational execution environments:
+
+1. **Cloudflare Worker Runtime (`npm run preview` or Deployed Worker)**:
+   - Uses native Cloudflare bindings defined in `wrangler.jsonc`:
+     - `AI`: Cloudflare Workers AI binding for embeddings (`@cf/baai/bge-base-en-v1.5`) and LLM generation (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`).
+     - `VECTORIZE`: Cloudflare Vectorize index binding (`arca-knowledge-base`, configured with `remote: true` so local preview proxies to remote Vectorize).
+     - `DB`: Cloudflare D1 database binding (`arca-knowledge-db`).
+   - In production or `npm run preview`, `@opennextjs/cloudflare` automatically provides these bindings through `getCloudflareContext().env`.
+
+2. **Local Node.js Development (`npm run dev`)**:
+   - `next dev` runs on a Node.js process.
+   - To interact with Cloudflare services during local Node development without full `workerd` emulation, set your Cloudflare credentials in `.env.local` (server-side only, never prefixed with `NEXT_PUBLIC_`):
+     ```bash
+     CLOUDFLARE_ACCOUNT_ID="your-cloudflare-account-id"
+     CLOUDFLARE_API_TOKEN="your-cloudflare-api-token"
+     CLOUDFLARE_VECTORIZE_INDEX="arca-knowledge-base" # optional, defaults to arca-knowledge-base
+     CLOUDFLARE_D1_DATABASE_ID="your-d1-database-id"   # optional, defaults to DB database_id
+     ```
+   - If bindings and credentials are both absent, endpoints fail fast with a controlled `503 SERVICE_UNAVAILABLE` diagnostic explaining exactly which binding or environment variable is missing.
 
 ### Local Development
 
@@ -150,6 +180,9 @@ Arca
 │   │   ├── architecture/
 │   │   │   └── generate/
 │   │   │       └── route.ts  # Architecture generation endpoint (/api/architecture/generate)
+│   │   ├── component/
+│   │   │   └── explain/
+│   │   │       └── route.ts  # Component explanation endpoint (/api/component/explain)
 │   │   └── health/
 │   │       └── route.ts      # Cloudflare Worker / Next.js edge route handler (/api/health)
 │   ├── globals.css           # Tailwind base styles and Stitch design tokens
@@ -172,13 +205,14 @@ Arca
 │   ├── home/                 # System description & workspace entry feature
 │   │   ├── ArcaHome.tsx      # System prompt input canvas & curated architecture chips
 │   │   └── index.ts          # Public home export boundary
-│   ├── architecture/         # Phase 7 Architecture Visualization & Graph Canvas
+│   ├── architecture/         # Phase 7 & 8 Architecture Visualization & Inspector
 │   │   ├── types.ts          # Node, edge, presentation variants, and layout option types
 │   │   ├── adapter.ts        # Pure architecture-to-graph adapter (mapArchitectureToGraph)
 │   │   ├── layout.ts         # Automated hierarchical Sugiyama layout engine (ELK.js)
 │   │   ├── ArchitectureNodeComponent.tsx # Stitch-styled custom React Flow node
 │   │   ├── ArchitectureDiagram.tsx # Client-side interactive React Flow graph canvas
 │   │   ├── ArchitectureWorkspace.tsx # Workspace screen container with inspector drawer
+│   │   ├── ComponentInspector.tsx # Phase 8 interactive component explanation drawer
 │   │   └── index.ts          # Public architecture visualization export boundary
 ├── state/                    # Phase 2.2 Application State Architecture
 │   ├── request.ts            # Reusable async lifecycle boundary (idle, pending, success, error)
@@ -215,6 +249,7 @@ Arca
 │   ├── catalogue.ts          # Curated source catalogue of authoritative literature & guides
 │   ├── quality-policy.md     # Source selection criteria, licensing tiers & usage policy
 │   ├── phase-4-handoff.md    # Ingestion pipeline specifications & Cloudflare free quota budget
+│   ├── phase-8-handoff.md    # Phase 8 implementation notes & Phase 9 Q&A boundary constraints
 │   └── index.ts              # Public knowledge base export boundary
 ├── ingestion/                # Phase 4 RAG Ingestion Pipeline
 │   ├── config.ts             # Cloudflare Workers AI model parameters & quota constraints
@@ -235,13 +270,15 @@ Arca
 │   ├── context.ts            # Context deduplication, filtering, source diversity & token budget
 │   ├── retriever.ts          # End-to-end SemanticRetriever orchestrator
 │   └── index.ts              # Public retrieval export boundary
-├── generation/               # Phase 6 Architecture Generation Pipeline
+├── generation/               # Phase 6 & 8 Generation & Explanation Pipelines
 │   ├── types.ts              # Generation prompt, provider, and error hierarchy types
 │   ├── prompt.ts             # Deterministic prompt builder with grounding & anti-hallucination
+│   ├── explain-prompt.ts     # Phase 8 component explanation prompt & retrieval query builders
 │   ├── parser.ts             # Defensive JSON parser with markdown fence stripping
 │   ├── integrity.ts          # Cross-field topology checks & authentic citation grounding
 │   ├── provider.ts           # Cloudflare Workers AI client & mock generation provider
 │   ├── generator.ts          # End-to-end ArchitectureGenerator orchestrator
+│   ├── explainer.ts          # Phase 8 ComponentExplainer orchestrator with context reuse
 │   └── index.ts              # Public generation export boundary
 ├── migrations/               # Cloudflare D1 SQL Migrations
 │   └── 0001_initial_knowledge_base.sql # D1 schema for documents and chunks
