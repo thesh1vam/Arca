@@ -13,144 +13,16 @@ import {
   ArchitectureGroundingError,
   ArchitectureIntegrityError,
   ArchitectureValidationError,
-  CloudflareWorkersAIGenerationProvider,
+  createInfrastructureProviders,
   GenerationParsingError,
   GenerationProviderError,
+  resolveCloudflareEnv,
 } from '../../../../generation/index.ts'
-import { WorkersAIEmbeddingProvider } from '../../../../ingestion/embeddings.ts'
-import {
-  CloudflareVectorSearchProvider,
-  D1ChunkHydrationProvider,
-  SemanticRetriever,
-} from '../../../../retrieval/index.ts'
+import type { CloudflareEnv } from '../../../../generation/index.ts'
 import { generateArchitectureRequestSchema } from '../../../../validation/contracts.ts'
 
-interface CloudflareEnv {
-  readonly AI?: unknown
-  readonly VECTORIZE?: unknown
-  readonly DB?: unknown
-  readonly CLOUDFLARE_ACCOUNT_ID?: string
-  readonly CLOUDFLARE_API_TOKEN?: string
-  readonly CLOUDFLARE_D1_DATABASE_ID?: string
-  readonly CLOUDFLARE_VECTORIZE_INDEX_NAME?: string
-}
-
-async function resolveCloudflareEnv(): Promise<CloudflareEnv | undefined> {
-  try {
-    const { getCloudflareContext } = await import('@opennextjs/cloudflare')
-    const ctx = await getCloudflareContext({ async: true })
-    if (ctx?.env) {
-      return ctx.env as CloudflareEnv
-    }
-  } catch {
-    // Non-Cloudflare / build-time environment
-  }
-
-  // Fallback to process.env if available (Node.js runtime / local CLI)
-  if (typeof process !== 'undefined' && process.env) {
-    return {
-      CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
-      CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
-      CLOUDFLARE_D1_DATABASE_ID: process.env.CLOUDFLARE_D1_DATABASE_ID,
-      CLOUDFLARE_VECTORIZE_INDEX_NAME: process.env.CLOUDFLARE_VECTORIZE_INDEX_NAME,
-    }
-  }
-
-  return undefined
-}
-
 function createProductionGenerator(env?: CloudflareEnv): ArchitectureGenerator {
-  if (!env) {
-    throw new GenerationProviderError(
-      'Cloudflare infrastructure environment is not configured.',
-      'SERVICE_UNAVAILABLE'
-    )
-  }
-
-  // 1. Embedding Provider
-  let embeddingProvider: WorkersAIEmbeddingProvider
-  if (env.AI) {
-    // @ts-expect-error OpenNext / Cloudflare binding type
-    embeddingProvider = new WorkersAIEmbeddingProvider({ binding: env.AI })
-  } else if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
-    embeddingProvider = new WorkersAIEmbeddingProvider({
-      accountId: env.CLOUDFLARE_ACCOUNT_ID,
-      apiToken: env.CLOUDFLARE_API_TOKEN,
-    })
-  } else {
-    throw new GenerationProviderError(
-      'Workers AI embedding provider not configured (missing AI binding or API credentials).',
-      'SERVICE_UNAVAILABLE'
-    )
-  }
-
-  // 2. Vector Search Provider
-  let vectorSearchProvider: CloudflareVectorSearchProvider
-  if (env.VECTORIZE) {
-    // @ts-expect-error OpenNext / Cloudflare binding type
-    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: env.VECTORIZE })
-  } else if (
-    env.CLOUDFLARE_ACCOUNT_ID &&
-    env.CLOUDFLARE_API_TOKEN &&
-    env.CLOUDFLARE_VECTORIZE_INDEX_NAME
-  ) {
-    vectorSearchProvider = new CloudflareVectorSearchProvider({
-      accountId: env.CLOUDFLARE_ACCOUNT_ID,
-      apiToken: env.CLOUDFLARE_API_TOKEN,
-      vectorizeIndexName: env.CLOUDFLARE_VECTORIZE_INDEX_NAME,
-    })
-  } else {
-    throw new GenerationProviderError(
-      'Vectorize provider not configured (missing VECTORIZE binding or API credentials).',
-      'SERVICE_UNAVAILABLE'
-    )
-  }
-
-  // 3. Chunk Hydration Provider
-  let hydrationProvider: D1ChunkHydrationProvider
-  if (env.DB) {
-    // @ts-expect-error OpenNext / Cloudflare binding type
-    hydrationProvider = new D1ChunkHydrationProvider({ binding: env.DB })
-  } else if (
-    env.CLOUDFLARE_ACCOUNT_ID &&
-    env.CLOUDFLARE_API_TOKEN &&
-    env.CLOUDFLARE_D1_DATABASE_ID
-  ) {
-    hydrationProvider = new D1ChunkHydrationProvider({
-      accountId: env.CLOUDFLARE_ACCOUNT_ID,
-      apiToken: env.CLOUDFLARE_API_TOKEN,
-      d1DatabaseId: env.CLOUDFLARE_D1_DATABASE_ID,
-    })
-  } else {
-    throw new GenerationProviderError(
-      'D1 hydration provider not configured (missing DB binding or API credentials).',
-      'SERVICE_UNAVAILABLE'
-    )
-  }
-
-  // 4. Generation Provider
-  let generationProvider: CloudflareWorkersAIGenerationProvider
-  if (env.AI) {
-    // @ts-expect-error OpenNext / Cloudflare binding type
-    generationProvider = new CloudflareWorkersAIGenerationProvider({ binding: env.AI })
-  } else if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
-    generationProvider = new CloudflareWorkersAIGenerationProvider({
-      accountId: env.CLOUDFLARE_ACCOUNT_ID,
-      apiToken: env.CLOUDFLARE_API_TOKEN,
-    })
-  } else {
-    throw new GenerationProviderError(
-      'Workers AI text generation provider not configured (missing AI binding or API credentials).',
-      'SERVICE_UNAVAILABLE'
-    )
-  }
-
-  const retriever = new SemanticRetriever({
-    embeddingProvider,
-    vectorSearchProvider,
-    hydrationProvider,
-  })
-
+  const { retriever, generationProvider } = createInfrastructureProviders(env)
   return new ArchitectureGenerator({
     retriever,
     generationProvider,

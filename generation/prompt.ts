@@ -26,8 +26,10 @@ CRITICAL INSTRUCTIONS & CONSTRAINTS:
    - "type" must be one of: "client", "gateway", "load-balancer", "service", "database", "cache", "queue", "event-stream", "storage", "worker", "cdn", "external", "other".
    - Include realistic "rationale", evaluated "alternatives" (with name and rationale), accepted "tradeOffs", and supporting "citationIds".
 5. CONNECTION INTEGRITY:
-   - Every connection must connect two distinct components ("sourceComponentId" !== "targetComponentId").
-   - Self-connections are strictly forbidden.
+   - Every connection's source component ID and target component ID must be different ("sourceComponentId" !== "targetComponentId").
+   - Connections must represent meaningful communication, network calls, or data transfer between distinct components.
+   - Self-connections and self-loops are strictly forbidden: do NOT invent self-loops or recursive connections from a component to itself merely to represent internal processing, local worker tasks, background execution, or state management. Internal component processing belongs in the component description or rationale, never in "connections".
+   - Architectures should contain coherent, connected component relationships where appropriate across system tiers.
    - Both "sourceComponentId" and "targetComponentId" must reference valid component IDs defined in "components".
    - "protocol" should be a valid protocol: "http", "https", "grpc", "websocket", "tcp", "udp", "graphql", "kafka", "amqp", "sql", "redis", or "custom".
 6. DATA FLOWS & RISKS:
@@ -138,7 +140,7 @@ Generate a JSON object matching this exact structure:
       "sourceComponentId": "cmp-1",
       "targetComponentId": "cmp-2",
       "protocol": "https",
-      "description": "<Interaction description>",
+      "description": "<Meaningful communication or data transfer between distinct components cmp-1 and cmp-2>",
       "isBidirectional": false,
       "isAsync": false
     }
@@ -173,10 +175,56 @@ Generate a JSON object matching this exact structure:
     }
   ]
 }
+NOTE ON CONNECTIONS: sourceComponentId and targetComponentId MUST reference two DIFFERENT components. Never generate self-connections ("cmp-1" to "cmp-1"). Internal processing must not be modeled as a connection.
 `)
 
   return {
     systemPrompt: SYSTEM_ARCHITECT_PROMPT,
     userPrompt: parts.join('\n'),
+  }
+}
+
+export interface SelfConnectionDetail {
+  readonly id: string
+  readonly componentId: string
+}
+
+/**
+ * Builds a bounded corrective prompt for regeneration when an initial model output
+ * violated connection integrity by including self-connections.
+ */
+export function buildSelfConnectionCorrectionPrompt(
+  basePrompt: GenerationPrompt,
+  selfConnections: readonly SelfConnectionDetail[]
+): GenerationPrompt {
+  const invalidList = selfConnections
+    .map(
+      (c) =>
+        `- Connection "${c.id}" is an invalid self-connection on component "${c.componentId}" (sourceComponentId === targetComponentId).`
+    )
+    .join('\n')
+
+  const correctiveSection = `
+
+=== CRITICAL REGENERATION DIRECTIVE: FIX INVALID SELF-CONNECTIONS ===
+Your previous architecture generation attempt was REJECTED because it contained invalid self-connections:
+${invalidList}
+
+VIOLATED CONSTRAINT:
+Every connection must connect two DISTINCT components ("sourceComponentId" !== "targetComponentId").
+Self-connections and self-loops are strictly disallowed in Arca.
+Connections must represent meaningful communication, network calls, or data transfer between distinct components.
+Do NOT create connections from a component to itself merely to represent internal processing, local worker tasks, background execution, or state management. Internal component processing belongs in the component's description or rationale, never in "connections".
+
+MANDATORY INSTRUCTIONS FOR REGENERATION:
+1. Remove or reroute all self-connections so that every connection has distinct source and target component IDs ("sourceComponentId" !== "targetComponentId").
+2. Maintain coherent, connected component relationships where appropriate between distinct components across system tiers.
+3. Adhere strictly to all user requirements, retrieved literature grounding citations, and the required JSON structure.
+
+Regenerate the COMPLETE, corrected architecture JSON now:`
+
+  return {
+    systemPrompt: basePrompt.systemPrompt,
+    userPrompt: `${basePrompt.userPrompt}${correctiveSection}`,
   }
 }

@@ -15,10 +15,72 @@ import type {
 } from './types.ts'
 import { GenerationProviderError } from './types.ts'
 
-export const DEFAULT_GENERATION_MODEL = '@cf/meta/llama-3.1-8b-instruct'
-export const DEFAULT_TIMEOUT_MS = 30000
+export const DEFAULT_GENERATION_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+export const DEFAULT_TIMEOUT_MS = 60000
 export const DEFAULT_MAX_TOKENS = 4096
 export const DEFAULT_TEMPERATURE = 0.1
+
+/**
+ * Normalizes text output from Cloudflare Workers AI responses.
+ * Supports legacy `{ response: string }`, nested `{ result: { response: string } }`,
+ * and modern OpenAI-compatible `{ choices: [{ message: { content: string } }] }` structures.
+ */
+export function extractResponseText(res: unknown): string {
+  if (typeof res === 'string') {
+    return res
+  }
+  if (!res || typeof res !== 'object') {
+    throw new GenerationProviderError(
+      `Workers AI returned an unexpected response type: ${typeof res}.`,
+      'INTERNAL_ERROR'
+    )
+  }
+
+  // 1. Direct or nested 'response' property
+  if ('response' in res && typeof (res as { response: unknown }).response === 'string') {
+    return (res as { response: string }).response
+  }
+  if (
+    'result' in res &&
+    res.result &&
+    typeof res.result === 'object' &&
+    'response' in res.result &&
+    typeof (res.result as { response: unknown }).response === 'string'
+  ) {
+    return (res.result as { response: string }).response
+  }
+
+  // 2. Chat completion 'choices' format (e.g. GLM-4.7-Flash, Qwen, DeepSeek)
+  const choices =
+    ('choices' in res && Array.isArray((res as { choices: unknown }).choices)
+      ? (res as { choices: readonly unknown[] }).choices
+      : null) ??
+    ('result' in res &&
+    res.result &&
+    typeof res.result === 'object' &&
+    'choices' in res.result &&
+    Array.isArray((res.result as { choices: unknown }).choices)
+      ? (res.result as { choices: readonly unknown[] }).choices
+      : null)
+
+  if (choices && choices.length > 0) {
+    const firstChoice = choices[0] as {
+      message?: { content?: unknown }
+      text?: unknown
+    }
+    if (typeof firstChoice?.message?.content === 'string') {
+      return firstChoice.message.content
+    }
+    if (typeof firstChoice?.text === 'string') {
+      return firstChoice.text
+    }
+  }
+
+  throw new GenerationProviderError(
+    'Workers AI binding returned an unexpected response structure without response text.',
+    'INTERNAL_ERROR'
+  )
+}
 
 /**
  * Cloudflare Workers AI Text Generation Provider.
@@ -86,33 +148,7 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
         })
 
         const res = await Promise.race([runPromise, timeoutPromise])
-
-        let outputText = ''
-        if (typeof res === 'string') {
-          outputText = res
-        } else if (res && typeof res === 'object') {
-          if ('response' in res && typeof res.response === 'string') {
-            outputText = res.response
-          } else if (
-            'result' in res &&
-            res.result &&
-            typeof res.result === 'object' &&
-            'response' in res.result &&
-            typeof res.result.response === 'string'
-          ) {
-            outputText = res.result.response
-          } else {
-            throw new GenerationProviderError(
-              'Workers AI binding returned an unexpected response structure without response text.',
-              'INTERNAL_ERROR'
-            )
-          }
-        } else {
-          throw new GenerationProviderError(
-            `Workers AI binding returned an unexpected response type: ${typeof res}.`,
-            'INTERNAL_ERROR'
-          )
-        }
+        const outputText = extractResponseText(res)
 
         if (!outputText.trim()) {
           throw new GenerationProviderError(
@@ -187,7 +223,7 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
     const typedData = data as {
       readonly success?: boolean
       readonly errors?: readonly { readonly message: string }[]
-      readonly result?: { readonly response?: string }
+      readonly result?: unknown
     }
 
     if (typedData.success === false) {
@@ -196,7 +232,7 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
       throw new GenerationProviderError(`Workers AI error: ${errMsg}`, 'SERVICE_UNAVAILABLE')
     }
 
-    const outputText = typedData.result?.response
+    const outputText = extractResponseText(data)
     if (!outputText || !outputText.trim()) {
       throw new GenerationProviderError(
         'Workers AI returned an empty response.',
@@ -218,6 +254,8 @@ export class MockGenerationProvider implements GenerationProvider {
   private simulatedError?: Error
   private delayMs = 0
 
+  private mockSequence: (string | Error)[] = []
+
   constructor(options?: { readonly modelId?: string; readonly mockResponse?: string }) {
     this.modelId = options?.modelId ?? 'mock-generation-model'
     this.mockResponse = options?.mockResponse
@@ -227,8 +265,20 @@ export class MockGenerationProvider implements GenerationProvider {
     this.mockResponse = response
   }
 
+  setMockResponses(responses: readonly string[]): void {
+    this.mockSequence = [...responses]
+  }
+
+  setMockSequence(sequence: readonly (string | Error)[]): void {
+    this.mockSequence = [...sequence]
+  }
+
   setSimulatedError(error: Error): void {
     this.simulatedError = error
+  }
+
+  setSimulatedErrors(errors: readonly Error[]): void {
+    this.mockSequence = [...errors]
   }
 
   setDelayMs(ms: number): void {
@@ -240,6 +290,14 @@ export class MockGenerationProvider implements GenerationProvider {
 
     if (this.delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, this.delayMs))
+    }
+
+    if (this.mockSequence.length > 0) {
+      const next = this.mockSequence.shift()!
+      if (next instanceof Error) {
+        throw next
+      }
+      return next
     }
 
     if (this.simulatedError) {

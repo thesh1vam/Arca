@@ -22,7 +22,10 @@ import { architectureSchema } from '../validation/architecture.ts'
 import { generateArchitectureRequestSchema } from '../validation/contracts.ts'
 import { verifyArchitectureIntegrity } from './integrity.ts'
 import { parseGenerationJson } from './parser.ts'
-import { buildArchitecturePrompt } from './prompt.ts'
+import {
+  buildArchitecturePrompt,
+  buildSelfConnectionCorrectionPrompt,
+} from './prompt.ts'
 import type { GenerationProvider } from './types.ts'
 import {
   ArchitectureValidationError,
@@ -82,8 +85,57 @@ export class ArchitectureGenerator {
     this.generationProvider = deps.generationProvider
   }
 
+  private normalizeCandidateArchitecture(
+    parsedJson: Record<string, unknown>,
+    requirements: Requirements
+  ): Record<string, unknown> {
+    const VALID_RISK_CATEGORIES = new Set([
+      'bottleneck',
+      'failure-mode',
+      'single-point-of-failure',
+      'data-loss',
+      'latency',
+      'scalability',
+      'security',
+      'consistency',
+      'other',
+    ])
+
+    return {
+      ...parsedJson,
+      id:
+        typeof parsedJson.id === 'string' && parsedJson.id.trim()
+          ? parsedJson.id.trim()
+          : `arch-${requirements.id}`,
+      name:
+        typeof parsedJson.name === 'string' && parsedJson.name.trim()
+          ? parsedJson.name.trim()
+          : typeof parsedJson.title === 'string' && parsedJson.title.trim()
+            ? parsedJson.title.trim()
+            : requirements.systemName,
+      requirements, // Echoes validated user requirements
+      citations: Array.isArray(parsedJson.citations) ? parsedJson.citations : [],
+      createdAt: typeof parsedJson.createdAt === 'number' ? parsedJson.createdAt : Date.now(),
+      version: typeof parsedJson.version === 'string' ? parsedJson.version : '1.0.0',
+      risks: Array.isArray(parsedJson.risks)
+        ? (parsedJson.risks as Array<Record<string, unknown>>).map((r) =>
+            r && typeof r === 'object'
+              ? {
+                  ...r,
+                  category:
+                    typeof r.category === 'string' && VALID_RISK_CATEGORIES.has(r.category)
+                      ? r.category
+                      : 'other',
+                }
+              : r
+          )
+        : [],
+    }
+  }
+
   /**
    * Executes the end-to-end architecture generation pipeline.
+   * Includes controlled, bounded recovery (max 1 retry) if the model produces self-connections.
    */
   async generate(
     request: GenerateArchitectureRequest
@@ -128,51 +180,66 @@ export class ArchitectureGenerator {
     }
 
     // 3. Construct Grounded Prompt
-    const prompt = buildArchitecturePrompt(requirements, retrievalResult, options)
+    const basePrompt = buildArchitecturePrompt(requirements, retrievalResult, options)
 
-    // 4. Generate Structured Text Output from Model
-    const rawOutput = await this.generationProvider.generate(prompt)
+    // 4. Generate with controlled recovery for self-connections (bounded to at most 1 recovery attempt)
+    let currentPrompt = basePrompt
+    const MAX_ATTEMPTS = 2
 
-    // 5. Defensively Parse Output JSON
-    const parsedJson = parseGenerationJson(rawOutput)
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const rawOutput = await this.generationProvider.generate(currentPrompt)
 
-    // Ensure foundational properties are present before Zod validation
-    const candidateArchitecture = {
-      ...parsedJson,
-      id: typeof parsedJson.id === 'string' && parsedJson.id.trim()
-        ? parsedJson.id.trim()
-        : `arch-${requirements.id}`,
-      requirements, // Echoes validated user requirements
-      citations: Array.isArray(parsedJson.citations) ? parsedJson.citations : [],
-      createdAt: typeof parsedJson.createdAt === 'number' ? parsedJson.createdAt : Date.now(),
-      version: typeof parsedJson.version === 'string' ? parsedJson.version : '1.0.0',
-    }
-
-    // 6. Schema Validation with Zod architectureSchema
-    const schemaValidation = architectureSchema.safeParse(candidateArchitecture)
-    if (!schemaValidation.success) {
-      const details = schemaValidation.error.issues.map((i) => ({
-        field: i.path.join('.'),
-        message: i.message,
-        code: i.code,
-      }))
-      throw new ArchitectureValidationError(
-        'Generated architecture violated canonical schema constraints.',
-        details
+      // 5. Defensively Parse Output JSON
+      const parsedJson = parseGenerationJson(rawOutput)
+      const candidateArchitecture = this.normalizeCandidateArchitecture(
+        parsedJson,
+        requirements
       )
+
+      // 6. Schema Validation with Zod architectureSchema
+      const schemaValidation = architectureSchema.safeParse(candidateArchitecture)
+      if (!schemaValidation.success) {
+        const details = schemaValidation.error.issues.map((i) => ({
+          field: i.path.join('.'),
+          message: i.message,
+          code: i.code,
+        }))
+        throw new ArchitectureValidationError(
+          'Generated architecture violated canonical schema constraints.',
+          details
+        )
+      }
+
+      // Check for self-connections
+      const selfConnections = (schemaValidation.data.connections ?? [])
+        .filter((conn) => conn.sourceComponentId === conn.targetComponentId)
+        .map((conn) => ({
+          id: conn.id,
+          componentId: conn.sourceComponentId,
+        }))
+
+      if (selfConnections.length > 0 && attempt === 0) {
+        // Attempt bounded corrective recovery with directive identifying invalid connections and violated constraint
+        currentPrompt = buildSelfConnectionCorrectionPrompt(basePrompt, selfConnections)
+        continue
+      }
+
+      // 7. Cross-Field Semantic Integrity & Citation Grounding Verification
+      // If self-connections persist on the recovery attempt (attempt === 1), verifyArchitectureIntegrity
+      // will throw the canonical ArchitectureIntegrityError.
+      const { architecture, resolvedCitations } = verifyArchitectureIntegrity(
+        schemaValidation.data,
+        requirements,
+        retrievalResult.citations
+      )
+
+      // 8. Return Validated Generation Response
+      return {
+        architecture,
+        citations: resolvedCitations,
+      }
     }
 
-    // 7. Cross-Field Semantic Integrity & Citation Grounding Verification
-    const { architecture, resolvedCitations } = verifyArchitectureIntegrity(
-      schemaValidation.data,
-      requirements,
-      retrievalResult.citations
-    )
-
-    // 8. Return Validated Generation Response
-    return {
-      architecture,
-      citations: resolvedCitations,
-    }
+    throw new GenerationError('Architecture generation terminated unexpectedly without a result.')
   }
 }
