@@ -16,6 +16,7 @@ import {
   useUiState,
 } from '@/state'
 import { ArchitectureDiagram } from './ArchitectureDiagram'
+import { ComponentInspector } from './ComponentInspector'
 
 export function ArchitectureWorkspace() {
   const { architecture, generationRequest } = useArchitectureState()
@@ -196,112 +197,13 @@ export function ArchitectureWorkspace() {
 
             {/* Selected Component Detail Drawer (Sidebar / Strip) */}
             {selectedComponent && (
-              <aside
-                data-testid="selected-component-inspector"
-                className="w-80 h-full border-l border-outline-variant bg-surface-container-low flex flex-col z-20 overflow-y-auto"
-              >
-                {/* Header */}
-                <div className="px-4 py-3 border-b border-outline-variant flex items-center justify-between bg-surface-container">
-                  <div className="flex items-center gap-2">
-                    <span className="font-label-sm text-[10px] uppercase tracking-wider text-primary font-bold">
-                      [{selectedComponent.type}]
-                    </span>
-                    <span className="font-label-sm text-[10px] text-outline">
-                      {selectedComponent.id}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={clearSelectedComponent}
-                    className="text-secondary hover:text-on-surface font-label-sm text-xs cursor-pointer p-1"
-                    title="Close component inspector"
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                {/* Content */}
-                <div className="p-4 space-y-4">
-                  <div>
-                    <h3 className="font-display text-headline-sm text-on-surface font-semibold mb-1">
-                      {selectedComponent.name}
-                    </h3>
-                    <p className="font-body-sm text-secondary leading-relaxed">
-                      {selectedComponent.description}
-                    </p>
-                  </div>
-
-                  {/* Architectural Rationale */}
-                  {selectedComponent.rationale && (
-                    <div className="border-t border-outline-variant pt-3">
-                      <span className="font-label-sm text-[10px] text-primary tracking-wider uppercase block mb-1">
-                        DESIGN RATIONALE
-                      </span>
-                      <p className="font-body-sm text-on-surface/90 text-[12px] leading-relaxed">
-                        {selectedComponent.rationale}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Trade-Offs */}
-                  {selectedComponent.tradeOffs && selectedComponent.tradeOffs.length > 0 && (
-                    <div className="border-t border-outline-variant pt-3">
-                      <span className="font-label-sm text-[10px] text-outline tracking-wider uppercase block mb-1.5">
-                        ACCEPTED TRADE-OFFS
-                      </span>
-                      <ul className="space-y-1">
-                        {selectedComponent.tradeOffs.map((tradeOff, idx) => (
-                          <li
-                            key={idx}
-                            className="font-body-sm text-[11px] text-secondary flex items-start gap-1.5"
-                          >
-                            <span className="text-outline-variant select-none">•</span>
-                            <span>{tradeOff}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* Evaluated Alternatives */}
-                  {selectedComponent.alternatives && selectedComponent.alternatives.length > 0 && (
-                    <div className="border-t border-outline-variant pt-3">
-                      <span className="font-label-sm text-[10px] text-outline tracking-wider uppercase block mb-1.5">
-                        EVALUATED ALTERNATIVES
-                      </span>
-                      <div className="space-y-2">
-                        {selectedComponent.alternatives.map((alt, idx) => (
-                          <div key={idx} className="bg-surface-container p-2 border border-outline-variant/60">
-                            <span className="font-label-sm text-[11px] text-on-surface font-medium block">
-                              {alt.name}
-                            </span>
-                            {alt.rationale && (
-                              <span className="font-body-sm text-[11px] text-secondary mt-0.5 block">
-                                {alt.rationale}
-                              </span>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Citations Grounding Count */}
-                  {selectedComponent.citationIds && selectedComponent.citationIds.length > 0 && (
-                    <div className="border-t border-outline-variant pt-3">
-                      <span className="font-label-sm text-[10px] text-primary tracking-wider uppercase block mb-1">
-                        GROUNDING EVIDENCE
-                      </span>
-                      <div className="flex items-center gap-1.5 text-secondary font-label-sm text-[11px]">
-                        <span className="w-1.5 h-1.5 bg-primary rounded-none"></span>
-                        <span>
-                          {selectedComponent.citationIds.length} verified citation(s)
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </aside>
+              <ComponentInspector
+                key={selectedComponent.id}
+                component={selectedComponent}
+                architecture={architecture}
+                onClose={clearSelectedComponent}
+                onSelectComponent={setSelectedComponentId}
+              />
             )}
           </div>
         )}

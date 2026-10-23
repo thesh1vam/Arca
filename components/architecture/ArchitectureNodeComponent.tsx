@@ -115,10 +115,16 @@ export const ArchitectureNodeComponent = memo(function ArchitectureNodeComponent
 
       {/* Node Body */}
       <div className="p-3">
-        <h3 className="font-display text-[13px] font-semibold text-on-surface leading-tight tracking-tight mb-1 truncate">
+        <h3
+          title={data.name}
+          className="font-display text-[13px] font-semibold text-on-surface leading-tight tracking-tight mb-1 truncate"
+        >
           {data.name}
         </h3>
-        <p className="font-body-sm text-[11px] text-secondary leading-snug line-clamp-2">
+        <p
+          title={data.description}
+          className="font-body-sm text-[11px] text-secondary leading-snug line-clamp-2"
+        >
           {data.description}
         </p>
       </div>

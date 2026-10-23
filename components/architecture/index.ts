@@ -8,3 +8,5 @@ export * from './layout'
 export * from './ArchitectureNodeComponent'
 export * from './ArchitectureDiagram'
 export * from './ArchitectureWorkspace'
+export * from './ComponentInspector'
+
