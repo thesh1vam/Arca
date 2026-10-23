@@ -44,6 +44,8 @@ export interface ExplainComponentRequest {
   readonly focus?: ComponentExplanationFocus
   /** Optional specific user inquiry about this component */
   readonly query?: string
+  /** Optional flag explicitly requesting deep literature retrieval and generation */
+  readonly forceGeneration?: boolean
 }
 
 /**
