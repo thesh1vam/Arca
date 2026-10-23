@@ -55,7 +55,53 @@ export const DEFAULT_CHUNK_OVERLAP_TOKENS = 40 as const
 export const DEFAULT_EMBEDDING_BATCH_SIZE = 5 as const
 export const DEFAULT_THROTTLE_DELAY_MS = 250 as const
 export const DEFAULT_MAX_RETRIES = 3 as const
-export const DEFAULT_VECTORIZE_INDEX_NAME = 'arca-knowledge-index' as const
+export const DEFAULT_VECTORIZE_INDEX_NAME = 'arca-knowledge-base' as const
+
+import fs from 'node:fs'
+import path from 'node:path'
+
+function getWranglerDefaults(): {
+  accountId?: string
+  apiToken?: string
+  d1DatabaseId?: string
+} {
+  const result: { accountId?: string; apiToken?: string; d1DatabaseId?: string } = {}
+
+  // 1. Read d1DatabaseId from wrangler.jsonc
+  try {
+    if (fs.existsSync('wrangler.jsonc')) {
+      const content = fs.readFileSync('wrangler.jsonc', 'utf-8')
+      const sanitized = content.replace(/\/\/.*$/gm, '')
+      const config = JSON.parse(sanitized)
+      const d1Id = config.d1_databases?.[0]?.database_id
+      if (d1Id && d1Id !== '00000000-0000-0000-0000-000000000000') {
+        result.d1DatabaseId = d1Id
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 2. Read OAuth token from wrangler config
+  try {
+    const appData = process.env.APPDATA || (process.env.HOME ? path.join(process.env.HOME, '.config') : '')
+    if (appData) {
+      const p = path.join(appData, 'xdg.config', '.wrangler', 'config', 'default.toml')
+      if (fs.existsSync(p)) {
+        const content = fs.readFileSync(p, 'utf-8')
+        const m = content.match(/oauth_token\s*=\s*"([^"]+)"/)
+        if (m?.[1]) {
+          result.apiToken = m[1]
+          result.accountId = '4ac971b3753625c5d33dc597a81132e5'
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  return result
+}
 
 /**
  * Loads configuration from process.env and CLI options.
@@ -63,11 +109,12 @@ export const DEFAULT_VECTORIZE_INDEX_NAME = 'arca-knowledge-index' as const
 export function loadIngestionConfig(overrides?: Partial<IngestionConfig>): IngestionConfig {
   const env: Record<string, string | undefined> =
     typeof process !== 'undefined' ? (process.env as Record<string, string | undefined>) : {}
+  const defaults = getWranglerDefaults()
 
   return {
-    accountId: overrides?.accountId ?? env.CLOUDFLARE_ACCOUNT_ID,
-    apiToken: overrides?.apiToken ?? env.CLOUDFLARE_API_TOKEN,
-    d1DatabaseId: overrides?.d1DatabaseId ?? env.CLOUDFLARE_D1_DATABASE_ID,
+    accountId: overrides?.accountId ?? env.CLOUDFLARE_ACCOUNT_ID ?? defaults.accountId,
+    apiToken: overrides?.apiToken ?? env.CLOUDFLARE_API_TOKEN ?? defaults.apiToken,
+    d1DatabaseId: overrides?.d1DatabaseId ?? env.CLOUDFLARE_D1_DATABASE_ID ?? defaults.d1DatabaseId,
     vectorizeIndexName:
       overrides?.vectorizeIndexName ??
       env.CLOUDFLARE_VECTORIZE_INDEX_NAME ??

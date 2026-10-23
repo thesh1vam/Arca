@@ -33,10 +33,10 @@ Client Request (POST /api/architecture/generate)
   ▼
 4. Workers AI Inference (`GenerationProvider.generateArchitectureJson`)
    - Production: `CloudflareWorkersAIGenerationProvider`
-     * Native edge binding: `env.AI.run('@cf/meta/llama-3.1-8b-instruct', ...)`
+     * Native edge binding: `env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', ...)`
      * REST fallback: Cloudflare AI Gateway / REST endpoint with Bearer token
      * Low temperature (`0.1`) for deterministic structural fidelity
-     * Explicit timeout control via `AbortSignal.timeout` (default 30s)
+     * Explicit timeout control via `AbortSignal.timeout` (default 60s)
    - Testing/Offline: `MockGenerationProvider`
   │
   ▼
@@ -89,8 +89,8 @@ Output: Canonical `ApiResponse<GenerateArchitectureResponse>` (`{ success: true,
 ## 3. Workers AI Model & Binding Behavior
 
 1. **Model Selection**:
-   - Default: `@cf/meta/llama-3.1-8b-instruct`.
-   - Balanced performance and reasoning capacity within Cloudflare Workers AI free tier limits (10,000 neurons/day).
+   - Default: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`.
+   - Actively supported, high-fidelity reasoning capacity within Cloudflare Workers AI free tier limits (10,000 neurons/day, ~315 neurons per architecture generation).
 2. **Binding & Execution**:
    - Native binding: Uses Cloudflare `env.AI` (`AiTextBinding`), invoking `ai.run(model, { messages, max_tokens, temperature })`.
    - REST fallback: For external CLI scripts or containerized environments with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.

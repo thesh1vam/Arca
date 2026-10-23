@@ -121,11 +121,23 @@ function chunkSection(
   const sectionSlug = slugify(section.heading) || 'section'
   const safeOverlap = Math.min(overlapChars, Math.floor(maxChars * 0.4))
 
+  // Helper ensuring chunk IDs never exceed Cloudflare Vectorize's 64-byte ID limit
+  const buildChunkId = (hashPrefix: string, seqIdx?: number): string => {
+    const seqSuffix = seqIdx !== undefined ? `-${seqIdx}` : ''
+    const prefix = 'chk-'
+    const suffix = `${seqSuffix}-${hashPrefix}`
+    const available = Math.max(10, 64 - prefix.length - suffix.length)
+    const srcPart = sourceSlug.slice(0, 20)
+    const secPart = sectionSlug.slice(0, Math.max(5, available - srcPart.length - 1))
+    const id = `${prefix}${srcPart}-${secPart}${suffix}`
+    return id.length > 64 ? `${id.slice(0, 64 - suffix.length)}${suffix}` : id
+  }
+
   // If section already fits within maxChars, emit a single chunk
   if (text.length <= maxChars) {
     const hash = computeSha256(text)
     const hashPrefix = hash.slice(0, 8)
-    const chunkId = `chk-${sourceSlug}-${sectionSlug}-${hashPrefix}`
+    const chunkId = buildChunkId(hashPrefix)
     const estTokens = Math.ceil(text.length / 4)
 
     return [
@@ -197,7 +209,7 @@ function chunkSection(
   return textSlices.map((slice, idx) => {
     const hash = computeSha256(slice)
     const hashPrefix = hash.slice(0, 8)
-    const chunkId = `chk-${sourceSlug}-${sectionSlug}-${idx + 1}-${hashPrefix}`
+    const chunkId = buildChunkId(hashPrefix, idx + 1)
     const estTokens = Math.ceil(slice.length / 4)
 
     return {
