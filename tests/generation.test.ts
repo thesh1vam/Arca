@@ -497,9 +497,326 @@ test('verifyArchitectureIntegrity rejects self-connections', () => {
     citations: [],
   }
 
-  assert.throws(() => {
-    verifyArchitectureIntegrity(invalidArch, reqs, [])
-  }, ArchitectureIntegrityError)
+  assert.throws(
+    () => {
+      verifyArchitectureIntegrity(invalidArch, reqs, [])
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof ArchitectureIntegrityError)
+      assert.match(
+        err.message,
+        /Connection "conn-1" is a self-connection on component "cmp-1"\. Self-connections are disallowed\./
+      )
+      return true
+    }
+  )
+})
+
+test('ArchitectureGenerator successfully recovers after an initial self-connection (bounded 1 retry)', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  // Response 1: Contains invalid self-connection conn-node-to-node
+  const initialWithSelfConn = JSON.stringify({
+    id: 'arch-attempt-1',
+    title: 'Initial Arch With Self Conn',
+    summary: 'Initial synthesis',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-gateway',
+        name: 'Gateway',
+        type: 'gateway',
+        description: 'Edge gateway',
+        rationale: 'Ingress',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+      {
+        id: 'cmp-node',
+        name: 'Node Service',
+        type: 'service',
+        description: 'Worker service',
+        rationale: 'Compute',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-gw-to-node',
+        sourceComponentId: 'cmp-gateway',
+        targetComponentId: 'cmp-node',
+        protocol: 'https',
+        description: 'Routes requests',
+      },
+      {
+        id: 'conn-node-to-node',
+        sourceComponentId: 'cmp-node',
+        targetComponentId: 'cmp-node', // SELF-CONNECTION!
+        protocol: 'tcp',
+        description: 'Internal processing loop',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+  })
+
+  // Response 2: Corrected architecture with distinct source and target components
+  const correctedResponse = JSON.stringify({
+    id: 'arch-attempt-2',
+    title: 'Corrected Arch',
+    summary: 'Corrected synthesis without self-connections',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-gateway',
+        name: 'Gateway',
+        type: 'gateway',
+        description: 'Edge gateway',
+        rationale: 'Ingress',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+      {
+        id: 'cmp-node',
+        name: 'Node Service',
+        type: 'service',
+        description: 'Worker service with internal processing described here',
+        rationale: 'Compute',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-gw-to-node',
+        sourceComponentId: 'cmp-gateway',
+        targetComponentId: 'cmp-node',
+        protocol: 'https',
+        description: 'Routes requests',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+  })
+
+  generationProvider.setMockResponses([initialWithSelfConn, correctedResponse])
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  const result = await generator.generate({ requirements: reqs })
+
+  assert.ok(result.architecture)
+  assert.equal(result.architecture.connections.length, 1)
+  assert.equal(result.architecture.connections[0]?.id, 'conn-gw-to-node')
+  assert.equal(result.architecture.connections[0]?.sourceComponentId, 'cmp-gateway')
+  assert.equal(result.architecture.connections[0]?.targetComponentId, 'cmp-node')
+
+  // Verify bounded regeneration: exactly 2 attempts
+  assert.equal(generationProvider.capturedPrompts.length, 2)
+
+  // Verify the second prompt contained corrective instructions identifying the invalid connection and violated constraint
+  const secondPrompt = generationProvider.capturedPrompts[1]!
+  assert.ok(secondPrompt.userPrompt.includes('CRITICAL REGENERATION DIRECTIVE: FIX INVALID SELF-CONNECTIONS'))
+  assert.ok(secondPrompt.userPrompt.includes('conn-node-to-node'))
+  assert.ok(secondPrompt.userPrompt.includes('cmp-node'))
+  assert.ok(secondPrompt.userPrompt.includes('"sourceComponentId" !== "targetComponentId"'))
+})
+
+test('ArchitectureGenerator fails with ArchitectureIntegrityError when regenerated architecture still contains self-connection (no more than 1 retry)', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  const selfConnArch = JSON.stringify({
+    id: 'arch-stubborn-self-conn',
+    title: 'Stubborn Arch',
+    summary: 'Never fixes self connection',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-node',
+        name: 'Node Service',
+        type: 'service',
+        description: 'Worker service',
+        rationale: 'Compute',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-node-to-node',
+        sourceComponentId: 'cmp-node',
+        targetComponentId: 'cmp-node', // SELF-CONNECTION!
+        protocol: 'tcp',
+        description: 'Self-loop',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+  })
+
+  // Return self-connection for both attempt 0 and attempt 1
+  generationProvider.setMockResponses([selfConnArch, selfConnArch])
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  await assert.rejects(
+    async () => {
+      await generator.generate({ requirements: reqs })
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof ArchitectureIntegrityError)
+      assert.match(
+        err.message,
+        /Connection "conn-node-to-node" is a self-connection on component "cmp-node"\. Self-connections are disallowed\./
+      )
+      return true
+    }
+  )
+
+  // Strictly no more than 1 recovery attempt (total 2 attempts: attempt 0 + attempt 1)
+  assert.equal(generationProvider.capturedPrompts.length, 2)
+})
+
+test('ArchitectureGenerator propagates provider error or timeout during recovery attempt', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  const initialWithSelfConn = JSON.stringify({
+    id: 'arch-attempt-1',
+    title: 'Initial Arch With Self Conn',
+    summary: 'Initial synthesis',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-node',
+        name: 'Node',
+        type: 'service',
+        description: 'Compute',
+        rationale: 'Compute',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-loop',
+        sourceComponentId: 'cmp-node',
+        targetComponentId: 'cmp-node',
+        description: 'Loop',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+  })
+
+  // First call returns initial with self conn; second call throws timeout
+  generationProvider.setMockSequence([
+    initialWithSelfConn,
+    new GenerationProviderError('Workers AI request timed out', 'SERVICE_UNAVAILABLE'),
+  ])
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  await assert.rejects(
+    async () => {
+      await generator.generate({ requirements: reqs })
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GenerationProviderError)
+      assert.equal(err.code, 'SERVICE_UNAVAILABLE')
+      assert.ok(err.message.includes('Workers AI request timed out'))
+      return true
+    }
+  )
+
+  assert.equal(generationProvider.capturedPrompts.length, 2)
+})
+
+test('ArchitectureGenerator processes valid architecture with distinct source and target in a single attempt without retrying', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  const validArch = JSON.stringify({
+    id: 'arch-valid-single-attempt',
+    title: 'Valid Single Attempt',
+    summary: 'Valid architecture',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-api',
+        name: 'API Service',
+        type: 'service',
+        description: 'API layer',
+        rationale: 'API',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+      {
+        id: 'cmp-db',
+        name: 'Database',
+        type: 'database',
+        description: 'Storage layer',
+        rationale: 'Storage',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-api-to-db',
+        sourceComponentId: 'cmp-api',
+        targetComponentId: 'cmp-db',
+        protocol: 'sql',
+        description: 'SQL queries to database',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+  })
+
+  generationProvider.setMockResponses([validArch])
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  const result = await generator.generate({ requirements: reqs })
+  assert.ok(result.architecture)
+  assert.equal(result.architecture.connections.length, 1)
+  assert.equal(result.architecture.connections[0]?.sourceComponentId, 'cmp-api')
+  assert.equal(result.architecture.connections[0]?.targetComponentId, 'cmp-db')
+  assert.notEqual(
+    result.architecture.connections[0]?.sourceComponentId,
+    result.architecture.connections[0]?.targetComponentId
+  )
+
+  // Valid on first try: exactly 1 attempt
+  assert.equal(generationProvider.capturedPrompts.length, 1)
 })
 
 test('ArchitectureGenerator rejects model outputs violating Zod schema constraints', async () => {
@@ -556,7 +873,7 @@ test('CloudflareWorkersAIGenerationProvider works with native binding and handle
     userPrompt: 'User',
   })
 
-  assert.equal(capturedModel, '@cf/meta/llama-3.1-8b-instruct')
+  assert.equal(capturedModel, '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
   assert.equal(text, '{"mock": "binding-response"}')
 
   // Test timeout handling
@@ -747,3 +1064,48 @@ test('CloudflareWorkersAIGenerationProvider rejects unexpected object response s
   })
 })
 
+test('CloudflareWorkersAIGenerationProvider extracts text from OpenAI/chat-completions choices format', async () => {
+  const choicesBinding = {
+    async run() {
+      return {
+        id: 'chatcmpl-123',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: '{"status": "ok"}' },
+          },
+        ],
+      }
+    },
+  }
+
+  const provider = new CloudflareWorkersAIGenerationProvider({
+    binding: choicesBinding,
+  })
+
+  const output = await provider.generate({ systemPrompt: 'Sys', userPrompt: 'Usr' })
+  assert.equal(output, '{"status": "ok"}')
+})
+
+test('CloudflareWorkersAIGenerationProvider extracts text from nested result.choices format', async () => {
+  const nestedChoicesBinding = {
+    async run() {
+      return {
+        result: {
+          choices: [
+            {
+              message: { content: '{"nested": "success"}' },
+            },
+          ],
+        },
+      }
+    },
+  }
+
+  const provider = new CloudflareWorkersAIGenerationProvider({
+    binding: nestedChoicesBinding,
+  })
+
+  const output = await provider.generate({ systemPrompt: 'Sys', userPrompt: 'Usr' })
+  assert.equal(output, '{"nested": "success"}')
+})

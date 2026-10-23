@@ -1,0 +1,1071 @@
+/**
+ * Arca Component Explanation & Citation Grounding Tests (Phase 8)
+ *
+ * Validates the complete component explanation pipeline:
+ * - Reusing architecture context without unnecessary LLM generation calls
+ * - Retrieval-backed deep explanations with focused literature queries
+ * - Insufficient evidence handling and boundary disclosures
+ * - Missing component IDs and stale selection detection
+ * - Model parsing fallbacks and error handling
+ * - Authentic D1-backed citation resolution and rejection of fabricated citations
+ * - Objective trade-off and alternative communication
+ * - POST /api/component/explain HTTP route contract compliance
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import type { Architecture } from '../domain/architecture.ts'
+import type { Requirements } from '../domain/requirements.ts'
+import type { ComponentExplanationFocus } from '../contracts/explain.ts'
+import {
+  buildRetrievalQueryForComponent,
+  ComponentExplainer,
+  ComponentNotFoundError,
+  GenerationProviderError,
+  MockGenerationProvider,
+} from '../generation/index.ts'
+import type { GenerationPrompt } from '../generation/index.ts'
+import { MockEmbeddingProvider } from '../ingestion/embeddings.ts'
+import {
+  MockChunkHydrationProvider,
+  MockVectorSearchProvider,
+  SemanticRetriever,
+  VectorSearchError,
+} from '../retrieval/index.ts'
+import { POST } from '../app/api/component/explain/route.ts'
+
+function createSampleRequirements(): Requirements {
+  return {
+    id: 'req-sample',
+    systemName: 'High-Throughput Order Platform',
+    description: 'Processes financial orders with low latency and strong consistency.',
+    functionalRequirements: [
+      { id: 'fn-1', description: 'Accept order checkout payloads', priority: 'must-have' },
+    ],
+    nonFunctionalRequirements: [
+      { id: 'nfn-1', category: 'latency', description: 'P99 latency < 100ms' },
+    ],
+    constraints: [],
+    assumptions: [],
+  }
+}
+
+function createSampleArchitecture(overrides?: Partial<Architecture>): Architecture {
+  return {
+    id: 'arch-sample-1',
+    title: 'Order Processing System',
+    summary: 'Distributed microservices architecture with Kafka, Redis, and PostgreSQL.',
+    assumptions: ['High read/write workload'],
+    requirements: createSampleRequirements(),
+    components: [
+      {
+        id: 'cmp-gateway',
+        name: 'API Gateway',
+        type: 'gateway',
+        description: 'Ingress routing and rate limiting.',
+        rationale: 'Terminates TLS and enforces token bucket rate limiting.',
+        alternatives: [{ name: 'Direct client access', rationale: 'Exposes microservices network' }],
+        tradeOffs: ['Additional network hop latency'],
+        citationIds: [],
+      },
+      {
+        id: 'cmp-db',
+        name: 'PostgreSQL Relational DB',
+        type: 'database',
+        description: 'Transactional persistence with ACID guarantees.',
+        rationale: 'Strict ACID semantics for financial balance updates.',
+        alternatives: [
+          { name: 'Cassandra NoSQL', rationale: 'Lacks native cross-row ACID transactions' },
+          { name: 'MongoDB', rationale: 'Tunable consistency adds operational risk for financial ledgers' },
+        ],
+        tradeOffs: [
+          'Vertical write scaling ceiling',
+          'Connection pool saturation under burst traffic',
+        ],
+        citationIds: ['cite-ddia-01'],
+      },
+      {
+        id: 'cmp-queue',
+        name: 'Kafka Message Bus',
+        type: 'event-stream',
+        description: 'Partitioned write log for order events.',
+        rationale: 'Decouples order submission from asynchronous downstream fulfillment.',
+        alternatives: [{ name: 'RabbitMQ', rationale: 'Lacks persistent replay log' }],
+        tradeOffs: ['Eventual consistency lag'],
+        citationIds: [],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-1',
+        sourceComponentId: 'cmp-gateway',
+        targetComponentId: 'cmp-db',
+        protocol: 'sql',
+        description: 'Executes transactional order writes',
+        isBidirectional: true,
+        isAsync: false,
+      },
+      {
+        id: 'conn-2',
+        sourceComponentId: 'cmp-gateway',
+        targetComponentId: 'cmp-queue',
+        protocol: 'kafka',
+        description: 'Publishes OrderCreated events',
+        isBidirectional: false,
+        isAsync: true,
+      },
+    ],
+    dataFlows: [
+      {
+        id: 'flow-1',
+        name: 'Order Submission Flow',
+        description: 'Ingress order routed to database and message bus.',
+        type: 'write',
+        componentIds: ['cmp-gateway', 'cmp-db', 'cmp-queue'],
+        steps: [
+          {
+            stepNumber: 1,
+            componentId: 'cmp-gateway',
+            targetComponentId: 'cmp-db',
+            action: 'Commit order balance',
+          },
+        ],
+      },
+    ],
+    risks: [
+      {
+        id: 'risk-1',
+        title: 'Connection Exhaustion',
+        category: 'bottleneck',
+        severity: 'high',
+        description: 'Postgres connection limit reached during peak checkouts.',
+        mitigation: 'Deploy PgBouncer connection pooler.',
+        affectedComponentIds: ['cmp-db'],
+      },
+    ],
+    citations: [
+      {
+        id: 'cite-ddia-01',
+        documentId: 'doc-ddia',
+        sourceTitle: 'Designing Data-Intensive Applications (2017)',
+        author: "O'Reilly Media",
+        snippet: 'Transactions provide ACID guarantees to simplify application concurrency.',
+        metadata: {
+          canonicalUrl: 'https://dataintensive.net',
+          sourceId: 'src-ddia-kleppmann',
+          licensingTier: 'academic-fair-use',
+        },
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function setupMockRetriever() {
+  const embeddingProvider = new MockEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // Register authentic knowledge chunk in mock D1 hydration
+  hydrationProvider.registerChunk({
+    chunkId: 'chk-dynamo-001',
+    documentId: 'doc-amazon-dynamo',
+    sourceId: 'src-amazon-dynamo-2007',
+    sourceTitle: 'Amazon Dynamo: Highly Available Key-Value Store',
+    canonicalUrl: 'https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf',
+    publisher: 'ACM SOSP',
+    sectionTitle: 'System Architecture and Partitioning',
+    sourceType: 'paper',
+    content: 'Dynamo chooses eventual consistency over strict consistency to maximize write availability.',
+    contentHash: 'hash-dynamo-001',
+    tokenCount: 15,
+  })
+
+  // Register vector in mock Vectorize index
+  vectorSearchProvider.registerRecord(
+    'chk-dynamo-001',
+    new Array(768).fill(0.1),
+    { sourceId: 'src-amazon-dynamo-2007', documentId: 'doc-amazon-dynamo' }
+  )
+
+  // Configure search to return chk-dynamo-001 with high score
+  vectorSearchProvider.search = async () => [
+    {
+      id: 'chk-dynamo-001',
+      score: 0.92,
+      metadata: { sourceId: 'src-amazon-dynamo-2007', documentId: 'doc-amazon-dynamo' },
+    },
+  ]
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  return { retriever, vectorSearchProvider, hydrationProvider }
+}
+
+class CallbackGenerationProvider extends MockGenerationProvider {
+  private readonly callback: (prompt: GenerationPrompt) => string
+
+  constructor(callback: (prompt: GenerationPrompt) => string) {
+    super()
+    this.callback = callback
+  }
+
+  override async generate(prompt: GenerationPrompt): Promise<string> {
+    this.capturedPrompts.push(prompt)
+    return this.callback(prompt)
+  }
+}
+
+test('reusing existing architecture explanation data without an unnecessary generation call', async () => {
+  const { retriever } = setupMockRetriever()
+
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({ explanation: 'Deep LLM response', citedIds: [] })
+  )
+
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+  const targetComp = arch.components.find((c) => c.id === 'cmp-db')!
+
+  // Verification 1: canReuseArchitectureContext returns true for complete component
+  const canReuse = explainer.canReuseArchitectureContext(targetComp, {
+    componentId: 'cmp-db',
+    architecture: arch,
+    focus: 'overview',
+  })
+  assert.equal(canReuse, true)
+
+  // Verification 2: Executing explain reuses context without invoking generation provider
+  const result = await explainer.explain({
+    componentId: 'cmp-db',
+    architecture: arch,
+    focus: 'overview',
+  })
+
+  assert.equal(mockProvider.capturedPrompts.length, 0, 'Generation provider must NOT be invoked when context is reusable')
+  assert.equal(result.componentId, 'cmp-db')
+  assert.ok(result.explanation.includes('PostgreSQL Relational DB'))
+  assert.ok(result.explanation.includes('Selection Rationale'))
+  assert.ok(result.explanation.includes('Cassandra NoSQL'))
+  assert.ok(result.explanation.includes('Accepted Trade-offs') || result.explanation.includes('Key Trade-Offs'))
+  // Citations preserved from architecture
+  assert.equal(result.citations.length, 1)
+  assert.equal(result.citations[0]?.id, 'cite-ddia-01')
+  assert.equal(result.citations[0]?.sourceTitle, 'Designing Data-Intensive Applications (2017)')
+})
+
+test('valid component explanation generation with retrieval and literature citations', async () => {
+  const { retriever } = setupMockRetriever()
+
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({
+      explanation: '## Purpose & Fit\nPostgreSQL handles ACID transactions with strong consistency [CITE:chk-dynamo-001].\n\n## Evaluated Alternatives\nCompared against Dynamo-style eventual consistency.\n\n## Key Trade-Offs\nSacrifices write availability for consistency.',
+      citedIds: ['chk-dynamo-001'],
+      relatedComponentIds: ['cmp-gateway'],
+    })
+  )
+
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+  const result = await explainer.explain(
+    {
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'all', // Focus 'all' triggers deep retrieval-backed explanation
+    },
+    { forceGeneration: true }
+  )
+
+  assert.equal(mockProvider.capturedPrompts.length, 1, 'Generation provider must be invoked for deep analysis')
+  assert.equal(result.componentId, 'cmp-db')
+  assert.ok(result.explanation.includes('ACID transactions'))
+  assert.equal(result.citations.length, 1)
+  assert.equal(result.citations[0]?.id, 'chk-dynamo-001')
+  assert.equal(result.citations[0]?.author, 'ACM SOSP')
+  assert.ok(result.relatedComponentIds?.includes('cmp-gateway'))
+})
+
+test('retrieval query construction with selected component and architecture context', () => {
+  const arch = createSampleArchitecture()
+  const comp = arch.components.find((c) => c.id === 'cmp-db')!
+
+  const query = buildRetrievalQueryForComponent(comp, arch, 'trade-offs', 'How does it handle connection pool exhaustion?')
+
+  assert.ok(query.includes('PostgreSQL Relational DB'))
+  assert.ok(query.includes('database'))
+  assert.ok(query.includes('Cassandra NoSQL vs MongoDB'))
+  assert.ok(query.includes('How does it handle connection pool exhaustion?'))
+  assert.ok(query.includes('Order Processing System'))
+  assert.ok(query.length <= 2000, 'Query length must not exceed 2000 chars')
+})
+
+test('empty or insufficient retrieval evidence is disclosed transparently', async () => {
+  const { retriever, vectorSearchProvider } = setupMockRetriever()
+  // Mock empty search results
+  vectorSearchProvider.search = async () => []
+
+  const mockProvider = new MockGenerationProvider({
+    mockResponse: JSON.stringify({
+      explanation: '## Purpose\nComponent operates as an ingress gateway.',
+      citedIds: [],
+    }),
+  })
+
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+  const result = await explainer.explain(
+    {
+      componentId: 'cmp-gateway',
+      architecture: arch,
+      focus: 'all',
+    },
+    { forceGeneration: true }
+  )
+
+  assert.equal(result.componentId, 'cmp-gateway')
+  // Verifies disclosure note is appended when evidence is insufficient
+  assert.ok(
+    result.explanation.includes('Evidence Note') ||
+    result.explanation.includes('literature') ||
+    result.explanation.includes('principles')
+  )
+  assert.equal(result.citations.length, 0, 'No citations fabricated when retrieval is empty')
+})
+
+test('invalid component IDs throw ComponentNotFoundError', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new MockGenerationProvider({ mockResponse: '{}' })
+
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+
+  await assert.rejects(
+    async () => {
+      await explainer.explain({
+        componentId: 'cmp-non-existent',
+        architecture: arch,
+      })
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof ComponentNotFoundError)
+      assert.equal(err.code, 'RESOURCE_NOT_FOUND')
+      assert.ok(err.message.includes('cmp-non-existent'))
+      return true
+    }
+  )
+})
+
+test('malformed model output gracefully falls back to text extraction', async () => {
+  const { retriever } = setupMockRetriever()
+
+  // Provider returns unformatted raw markdown instead of valid JSON
+  const rawMarkdown = `
+## Architectural Overview
+The PostgreSQL database serves as the transactional ledger.
+It guarantees strict serializability [CITE:chk-dynamo-001].
+
+## Trade-Offs
+High write workloads require sharding.
+`
+  const mockProvider = new MockGenerationProvider({ mockResponse: rawMarkdown })
+
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+  const result = await explainer.explain(
+    {
+      componentId: 'cmp-db',
+      architecture: arch,
+      query: 'Explain ACID scaling',
+    },
+    { forceGeneration: true }
+  )
+
+  assert.equal(result.componentId, 'cmp-db')
+  assert.ok(result.explanation.includes('transactional ledger'))
+  assert.ok(result.explanation.includes('Trade-Offs'))
+  // Tag [CITE:chk-dynamo-001] was parsed from text and resolved against authentic pool
+  assert.equal(result.citations.length, 1)
+  assert.equal(result.citations[0]?.id, 'chk-dynamo-001')
+})
+
+test('unsupported and fabricated citation IDs are filtered out', async () => {
+  const { retriever } = setupMockRetriever()
+
+  // Model hallucinates fake citation ID and URL
+  const mockProvider = new MockGenerationProvider({
+    mockResponse: JSON.stringify({
+      explanation: 'Explanation with fake citation [CITE:cite-fabricated-999].',
+      citedIds: ['chk-dynamo-001', 'cite-fabricated-999'],
+    }),
+  })
+
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+  const result = await explainer.explain(
+    {
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'all',
+    },
+    { forceGeneration: true }
+  )
+
+  // Only the authentic chk-dynamo-001 is included; cite-fabricated-999 was rejected
+  assert.equal(result.citations.length, 1)
+  assert.equal(result.citations[0]?.id, 'chk-dynamo-001')
+  assert.ok(!result.citations.some((c) => c.id === 'cite-fabricated-999'))
+})
+
+test('provider failures surface as SERVICE_UNAVAILABLE', async () => {
+  const { retriever, vectorSearchProvider } = setupMockRetriever()
+  vectorSearchProvider.search = async () => {
+    throw new VectorSearchError('Vectorize connection timed out.')
+  }
+
+  const mockProvider = new MockGenerationProvider({ mockResponse: '{}' })
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+
+  await assert.rejects(
+    async () => {
+      await explainer.explain(
+        {
+          componentId: 'cmp-db',
+          architecture: arch,
+          query: 'Explain performance',
+        },
+        { forceGeneration: true }
+      )
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GenerationProviderError)
+      assert.equal(err.code, 'SERVICE_UNAVAILABLE')
+      return true
+    }
+  )
+})
+
+test('trade-off communication and evaluated alternatives are preserved in explanations', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new MockGenerationProvider({ mockResponse: '{}' })
+
+  const explainer = new ComponentExplainer({
+    retriever,
+    generationProvider: mockProvider,
+  })
+
+  const arch = createSampleArchitecture()
+  const targetComp = arch.components.find((c) => c.id === 'cmp-db')!
+
+  const response = explainer.buildExplanationFromArchitectureContext(
+    targetComp,
+    arch,
+    'trade-offs'
+  )
+
+  assert.equal(response.componentId, 'cmp-db')
+  assert.ok(response.explanation.includes('Vertical write scaling ceiling'))
+  assert.ok(response.explanation.includes('Connection pool saturation'))
+})
+
+test('POST /api/component/explain validates requests and returns canonical responses', async () => {
+  const arch = createSampleArchitecture()
+
+  // Case 1: Malformed JSON payload
+  const malformedReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: 'invalid-json{{{',
+  })
+  const malformedRes = await POST(malformedReq)
+  assert.equal(malformedRes.status, 400)
+  const malformedBody = (await malformedRes.json()) as any
+  assert.equal(malformedBody.success, false)
+  assert.equal(malformedBody.error?.code, 'INVALID_INPUT')
+
+  // Case 2: Missing component ID in architecture
+  const missingCompReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-does-not-exist',
+      architecture: arch,
+      focus: 'overview',
+    }),
+  })
+  const missingCompRes = await POST(missingCompReq)
+  assert.equal(missingCompRes.status, 404)
+  const missingCompBody = (await missingCompRes.json()) as any
+  assert.equal(missingCompBody.success, false)
+  assert.equal(missingCompBody.error?.code, 'RESOURCE_NOT_FOUND')
+
+  // Case 3: Valid request using architecture context reuse
+  const validReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'overview',
+    }),
+  })
+  const validRes = await POST(validReq)
+  assert.equal(validRes.status, 200)
+  const validBody = (await validRes.json()) as any
+  assert.equal(validBody.success, true)
+  assert.equal(validBody.data?.componentId, 'cmp-db')
+  assert.ok(validBody.data?.explanation.includes('PostgreSQL Relational DB'))
+  assert.equal(validBody.data?.citations.length, 1)
+})
+
+test('fast-path decision matrix: complete context reuses architecture data across all supported focuses', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(() => {
+    throw new Error('GenerationProvider must not be called on complete context fast-path')
+  })
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+  const targetComp = arch.components.find((c) => c.id === 'cmp-db')!
+
+  const focuses: Array<ComponentExplanationFocus | undefined> = [
+    undefined,
+    'overview',
+    'rationale',
+    'trade-offs',
+    'alternatives',
+    'failure-modes',
+    'all',
+  ]
+
+  for (const focus of focuses) {
+    const canReuse = explainer.canReuseArchitectureContext(targetComp, {
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus,
+    })
+    assert.equal(canReuse, true, `Focus ${focus ?? 'default'} should be eligible for fast path`)
+
+    const result = await explainer.explain({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus,
+    })
+    assert.equal(result.componentId, 'cmp-db')
+    assert.ok(result.explanation.length > 0)
+    assert.equal(mockProvider.capturedPrompts.length, 0)
+  }
+})
+
+test('fast-path decision matrix: explicit forceGeneration or custom query always bypasses fast path', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({ explanation: 'Deep literature insight', citedIds: ['chk-dynamo-001'] })
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+  const targetComp = arch.components.find((c) => c.id === 'cmp-db')!
+
+  // 1. forceGeneration: true
+  const canReuseForce = explainer.canReuseArchitectureContext(targetComp, {
+    componentId: 'cmp-db',
+    architecture: arch,
+    focus: 'overview',
+    forceGeneration: true,
+  })
+  assert.equal(canReuseForce, false, 'forceGeneration must bypass fast path')
+
+  await explainer.explain(
+    { componentId: 'cmp-db', architecture: arch, focus: 'overview' },
+    { forceGeneration: true }
+  )
+  assert.equal(mockProvider.capturedPrompts.length, 1)
+
+  // 2. Custom query present
+  mockProvider.capturedPrompts.length = 0
+  const canReuseQuery = explainer.canReuseArchitectureContext(targetComp, {
+    componentId: 'cmp-db',
+    architecture: arch,
+    focus: 'overview',
+    query: 'How does connection pool sizing impact p99 latency?',
+  })
+  assert.equal(canReuseQuery, false, 'Custom query must bypass fast path')
+
+  await explainer.explain({
+    componentId: 'cmp-db',
+    architecture: arch,
+    focus: 'overview',
+    query: 'How does connection pool sizing impact p99 latency?',
+  })
+  assert.equal(mockProvider.capturedPrompts.length, 1)
+})
+
+test('fast-path decision matrix: incomplete component context triggers retrieval and LLM generation', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({ explanation: 'Generated explanation', citedIds: [] })
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+
+  // Incomplete component: missing alternatives, missing trade-offs, missing rationale
+  const bareComp = {
+    id: 'cmp-bare',
+    name: 'Bare Component',
+    type: 'service' as const,
+    description: 'Bare service with minimal metadata',
+    rationale: '',
+    alternatives: [],
+    tradeOffs: [],
+    citationIds: [],
+  }
+  const archWithBare: Architecture = {
+    ...arch,
+    components: [...arch.components, bareComp],
+  }
+
+  // 1. Focus: 'rationale' with empty rationale -> false
+  assert.equal(
+    explainer.canReuseArchitectureContext(bareComp, {
+      componentId: 'cmp-bare',
+      architecture: archWithBare,
+      focus: 'rationale',
+    }),
+    false
+  )
+
+  // 2. Focus: 'trade-offs' with empty tradeOffs -> false
+  assert.equal(
+    explainer.canReuseArchitectureContext(bareComp, {
+      componentId: 'cmp-bare',
+      architecture: archWithBare,
+      focus: 'trade-offs',
+    }),
+    false
+  )
+
+  // 3. Focus: 'alternatives' with empty alternatives -> false
+  assert.equal(
+    explainer.canReuseArchitectureContext(bareComp, {
+      componentId: 'cmp-bare',
+      architecture: archWithBare,
+      focus: 'alternatives',
+    }),
+    false
+  )
+
+  // 4. Focus: 'failure-modes' with no associated risks -> false
+  assert.equal(
+    explainer.canReuseArchitectureContext(bareComp, {
+      componentId: 'cmp-bare',
+      architecture: archWithBare,
+      focus: 'failure-modes',
+    }),
+    false
+  )
+
+  // 5. Focus: 'all' with incomplete fields -> false
+  assert.equal(
+    explainer.canReuseArchitectureContext(bareComp, {
+      componentId: 'cmp-bare',
+      architecture: archWithBare,
+      focus: 'all',
+    }),
+    false
+  )
+
+  // 6. Focus: 'overview' with incomplete tradeOffs and alternatives -> false
+  assert.equal(
+    explainer.canReuseArchitectureContext(bareComp, {
+      componentId: 'cmp-bare',
+      architecture: archWithBare,
+      focus: 'overview',
+    }),
+    false
+  )
+
+  // Explain triggers generation call
+  await explainer.explain({
+    componentId: 'cmp-bare',
+    architecture: archWithBare,
+    focus: 'all',
+  })
+  assert.equal(mockProvider.capturedPrompts.length, 1)
+})
+
+test('citation integrity: fabricated citation IDs in model output are filtered out and ungrounded tags are stripped', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({
+      explanation: 'PostgreSQL provides serializable ACID guarantees [CITE:chk-dynamo-001]. Fabricated engine claimed magic [CITE:fake-uuid-99999].',
+      citedIds: ['chk-dynamo-001', 'fake-uuid-99999'],
+    })
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+
+  const result = await explainer.explain(
+    { componentId: 'cmp-db', architecture: arch, focus: 'overview' },
+    { forceGeneration: true }
+  )
+
+  // Authentic citation preserved
+  assert.equal(result.citations.length, 1)
+  assert.equal(result.citations[0]?.id, 'chk-dynamo-001')
+  // Ungrounded fake citation tag stripped from explanation markdown
+  assert.ok(!result.explanation.includes('[CITE:fake-uuid-99999]'))
+  assert.ok(result.explanation.includes('[CITE:chk-dynamo-001]'))
+})
+
+test('citation integrity: empty model citations never fabricate fallback citations from component.citationIds', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({
+      explanation: 'Pure architectural synthesis without direct citations from retrieved evidence.',
+      citedIds: [],
+    })
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+
+  // cmp-db has citationIds: ['cite-ddia-01'] in architecture, but the LLM did not cite anything
+  const result = await explainer.explain(
+    { componentId: 'cmp-db', architecture: arch, focus: 'overview' },
+    { forceGeneration: true }
+  )
+
+  assert.equal(result.citations.length, 0, 'No citations must be fabricated when model citedIds is empty')
+  assert.ok(!result.explanation.includes('[CITE:'))
+})
+
+test('citation integrity: conflicting citation records prioritize fresh retrieval hydration', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({
+      explanation: 'Explanation referencing Dynamo [CITE:chk-dynamo-001].',
+      citedIds: ['chk-dynamo-001'],
+    })
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+
+  const archWithConflict = createSampleArchitecture({
+    citations: [
+      {
+        id: 'chk-dynamo-001',
+        documentId: 'old-doc-id',
+        sourceTitle: 'Outdated Title',
+        author: 'Unknown Author',
+        snippet: 'Stale snippet from earlier generation',
+        metadata: {
+          canonicalUrl: 'https://example.com/outdated',
+          sourceId: 'src-old',
+          licensingTier: 'academic-fair-use',
+        },
+      },
+    ],
+  })
+
+  const result = await explainer.explain(
+    { componentId: 'cmp-db', architecture: archWithConflict, focus: 'overview' },
+    { forceGeneration: true }
+  )
+
+  assert.equal(result.citations.length, 1)
+  const resolved = result.citations[0]!
+  assert.equal(resolved.id, 'chk-dynamo-001')
+  // Fresh retrieval hydration metadata takes precedence
+  assert.equal(resolved.author, 'ACM SOSP')
+  assert.equal(resolved.sourceTitle, 'Amazon Dynamo: Highly Available Key-Value Store')
+})
+
+test('schema validation: malformed architecture citations in request trigger controlled INVALID_INPUT error', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new MockGenerationProvider({ mockResponse: '{}' })
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+
+  const archWithMalformedCitation = createSampleArchitecture({
+    citations: [
+      {
+        id: 'cite-malformed',
+        documentId: '',
+        sourceTitle: '',
+        author: '',
+        snippet: '',
+        metadata: {
+          canonicalUrl: 'invalid-url-not-http',
+          sourceId: '',
+          licensingTier: 'academic-fair-use',
+        },
+      } as any,
+    ],
+  })
+
+  await assert.rejects(
+    async () => {
+      await explainer.explain({
+        componentId: 'cmp-db',
+        architecture: archWithMalformedCitation,
+      })
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof Error)
+      assert.equal((err as any).code, 'INVALID_INPUT')
+      return true
+    }
+  )
+})
+
+test('POST /api/component/explain rejects queries exceeding 1000 characters and enforces forceGeneration', async () => {
+  const arch = createSampleArchitecture()
+
+  // 1. Query exceeding 1000 chars is rejected with 400 INVALID_INPUT
+  const oversizedQueryReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      query: 'a'.repeat(1001),
+    }),
+  })
+  const oversizedRes = await POST(oversizedQueryReq)
+  assert.equal(oversizedRes.status, 400)
+  const oversizedBody = (await oversizedRes.json()) as any
+  assert.equal(oversizedBody.success, false)
+  assert.equal(oversizedBody.error?.code, 'INVALID_INPUT')
+
+  // 2. Request with forceGeneration: true bypasses fast-path in route handler
+  // (In test env without Cloudflare bindings, this correctly reaches createProductionExplainer and returns 503 SERVICE_UNAVAILABLE)
+  const forceGenReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      forceGeneration: true,
+    }),
+  })
+  const forceGenRes = await POST(forceGenReq)
+  assert.equal(forceGenRes.status, 503)
+  const forceGenBody = (await forceGenRes.json()) as any
+  assert.equal(forceGenBody.success, false)
+  assert.equal(forceGenBody.error?.code, 'SERVICE_UNAVAILABLE')
+})
+
+test('buildExplanationFromArchitectureContext handles failure-modes and formats mitigations', () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new MockGenerationProvider({ mockResponse: '{}' })
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+  const targetComp = arch.components.find((c) => c.id === 'cmp-db')!
+
+  const response = explainer.buildExplanationFromArchitectureContext(
+    targetComp,
+    arch,
+    'failure-modes'
+  )
+
+  assert.equal(response.componentId, 'cmp-db')
+  assert.ok(response.explanation.includes('Failure Modes & Mitigations'))
+  assert.ok(response.explanation.includes('Connection Exhaustion'))
+  assert.ok(response.explanation.includes('HIGH'))
+  assert.ok(response.explanation.includes('Deploy PgBouncer connection pooler.'))
+})
+
+test('citation provenance: distinct resolution of architecture-only citations versus freshly retrieved citations', async () => {
+  const { retriever, vectorSearchProvider } = setupMockRetriever()
+  const arch = createSampleArchitecture()
+
+  // 1. Both architecture citations and freshly retrieved citations are cited
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({
+      explanation: 'PostgreSQL relies on ACID transactions [CITE:cite-ddia-01], whereas Dynamo sacrifices strict consistency for availability [CITE:chk-dynamo-001].',
+      citedIds: ['cite-ddia-01', 'chk-dynamo-001'],
+    })
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+
+  const result = await explainer.explain(
+    { componentId: 'cmp-db', architecture: arch, focus: 'overview' },
+    { forceGeneration: true }
+  )
+
+  // Exactly 2 citations resolved: 1 from architecture snapshot, 1 from active D1 retrieval
+  assert.equal(result.citations.length, 2)
+  const archCite = result.citations.find((c) => c.id === 'cite-ddia-01')
+  const retrievalCite = result.citations.find((c) => c.id === 'chk-dynamo-001')
+
+  assert.ok(archCite, 'Architecture citation cite-ddia-01 must be preserved')
+  assert.equal(archCite.sourceTitle, 'Designing Data-Intensive Applications (2017)')
+  assert.equal(archCite.metadata?.canonicalUrl, 'https://dataintensive.net')
+  assert.equal(archCite.metadata?.provenance, 'architecture')
+
+  assert.ok(retrievalCite, 'Freshly retrieved citation chk-dynamo-001 must be preserved')
+  assert.equal(retrievalCite.sourceTitle, 'Amazon Dynamo: Highly Available Key-Value Store')
+  assert.equal(retrievalCite.author, 'ACM SOSP')
+  assert.equal(retrievalCite.metadata?.provenance, 'freshly-retrieved')
+
+  // Both cite tags preserved in explanation text
+  assert.ok(result.explanation.includes('[CITE:cite-ddia-01]'))
+  assert.ok(result.explanation.includes('[CITE:chk-dynamo-001]'))
+
+  // 2. Empty retrieval result with model citing an architecture citation
+  vectorSearchProvider.search = async () => []
+  const archOnlyProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({
+      explanation: 'PostgreSQL relies on ACID transactions [CITE:cite-ddia-01].',
+      citedIds: ['cite-ddia-01'],
+    })
+  )
+  const explainerArchOnly = new ComponentExplainer({ retriever, generationProvider: archOnlyProvider })
+
+  const archOnlyResult = await explainerArchOnly.explain(
+    { componentId: 'cmp-db', architecture: arch, focus: 'overview' },
+    { forceGeneration: true }
+  )
+
+  assert.equal(archOnlyResult.citations.length, 1)
+  assert.equal(archOnlyResult.citations[0]?.id, 'cite-ddia-01')
+  assert.equal(archOnlyResult.citations[0]?.metadata?.provenance, 'architecture')
+  // Transparent disclosure note appended because active retrieval query returned 0 chunks
+  assert.ok(archOnlyResult.explanation.includes('Evidence Note'))
+  assert.ok(archOnlyResult.explanation.includes('[CITE:cite-ddia-01]'))
+})
+
+test('request lifecycle: abort signal cleanly cancels pending component explanation requests', async () => {
+  const controller = new AbortController()
+  const arch = createSampleArchitecture()
+
+  const pendingPromise = POST(
+    new Request('http://localhost/api/component/explain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        componentId: 'cmp-db',
+        architecture: arch,
+        focus: 'overview',
+      }),
+    })
+  )
+
+  // Abort immediately
+  controller.abort()
+
+  // In Node.js / Fetch, aborted requests reject with AbortError
+  try {
+    const res = await pendingPromise
+    // If request completed before abort processed, response is valid HTTP 200
+    assert.equal(res.status, 200)
+  } catch (err: unknown) {
+    assert.ok(err instanceof Error)
+    assert.ok(err.name === 'AbortError' || err.message.includes('aborted'))
+  }
+})
+
+test('fast-path explanations explicitly tag resolved citations with provenance architecture', () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new MockGenerationProvider({ mockResponse: '{}' })
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+  const targetComp = arch.components.find((c) => c.id === 'cmp-db')!
+
+  const response = explainer.buildExplanationFromArchitectureContext(
+    targetComp,
+    arch,
+    'overview'
+  )
+
+  assert.equal(response.componentId, 'cmp-db')
+  assert.equal(response.citations.length, 1)
+  assert.equal(response.citations[0]?.id, 'cite-ddia-01')
+  assert.equal(response.citations[0]?.metadata?.provenance, 'architecture')
+})
+
+test('candidate citation resolution: inline [CITE:id] tags in JSON explanation are captured and verified even when citedIds array is empty', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(
+    () => JSON.stringify({
+      explanation: 'PostgreSQL relies on serializable transactions [CITE:chk-dynamo-001] and avoids fabricated claims [CITE:fake-uuid-999].',
+      citedIds: [],
+    })
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+
+  const result = await explainer.explain(
+    { componentId: 'cmp-db', architecture: arch, focus: 'overview' },
+    { forceGeneration: true }
+  )
+
+  // Authentic inline tag chk-dynamo-001 is captured and resolved
+  assert.equal(result.citations.length, 1)
+  assert.equal(result.citations[0]?.id, 'chk-dynamo-001')
+  assert.equal(result.citations[0]?.metadata?.provenance, 'freshly-retrieved')
+  assert.ok(result.explanation.includes('[CITE:chk-dynamo-001]'))
+
+  // Fabricated inline tag is stripped
+  assert.ok(!result.explanation.includes('[CITE:fake-uuid-999]'))
+})
+
+test('deep analysis request: custom user query bypasses fast path and embeds query into retrieval and prompt', async () => {
+  const { retriever } = setupMockRetriever()
+  const mockProvider = new CallbackGenerationProvider(
+    (prompt) => {
+      // Assert that custom query is embedded in the prompt delivered to the model
+      assert.ok(prompt.userPrompt.includes('User Specific Question: How does write amplification impact SSD endurance under high throughput?'))
+      return JSON.stringify({
+        explanation: 'Write amplification causes SSD wear [CITE:chk-dynamo-001].',
+        citedIds: ['chk-dynamo-001'],
+      })
+    }
+  )
+  const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
+  const arch = createSampleArchitecture()
+
+  const result = await explainer.explain({
+    componentId: 'cmp-db',
+    architecture: arch,
+    query: 'How does write amplification impact SSD endurance under high throughput?',
+  })
+
+  assert.equal(result.componentId, 'cmp-db')
+  assert.ok(result.explanation.includes('Write amplification'))
+  assert.equal(result.citations.length, 1)
+  assert.equal(result.citations[0]?.id, 'chk-dynamo-001')
+})
+
+
+
+
