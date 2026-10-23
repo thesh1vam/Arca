@@ -10,5 +10,23 @@
   },
   "observability": {
     "enabled": true
-  }
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "vectorize": [
+    {
+      "binding": "VECTORIZE",
+      "index_name": "arca-knowledge-base",
+      "remote": true
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "arca-knowledge-db",
+      "database_id": "c83b8552-6a67-4e4d-aa1b-46bef29b13dc",
+      "remote": true
+    }
+  ]
 }
