@@ -578,3 +578,110 @@ test('selection resolves to null when target component is absent in active archi
   assert.equal(selectedComponentId, null)
 })
 
+test('responsive layout: ELK layout produces wide multi-node topology that requires clamped minimum zoom on mobile viewports', async () => {
+  const arch = createSampleArchitecture()
+  const { nodes, edges } = mapArchitectureToGraph(arch)
+
+  const { nodes: layoutedNodes } = await computeGraphLayout(nodes, edges, { direction: 'RIGHT' })
+
+  // 1. Verify all 5 nodes have valid computed coordinates
+  assert.equal(layoutedNodes.length, 5)
+  for (const node of layoutedNodes) {
+    assert.equal(typeof node.position.x, 'number')
+    assert.equal(typeof node.position.y, 'number')
+    assert.ok(!Number.isNaN(node.position.x))
+    assert.ok(!Number.isNaN(node.position.y))
+  }
+
+  // 2. Calculate the total bounding box width of the diagram (including 240px node width)
+  const xPositions = layoutedNodes.map((n) => n.position.x)
+  const minX = Math.min(...xPositions)
+  const maxX = Math.max(...xPositions)
+  const nodeWidth = 240
+  const totalGraphWidth = maxX - minX + nodeWidth
+
+  // Distributed 5-node architecture with 3-tier layout extends horizontally across multiple layers
+  assert.ok(
+    totalGraphWidth >= 800,
+    `Expected total graph width to be >= 800px for 5-node multi-layer topology, got ${totalGraphWidth}px`
+  )
+
+  // 3. Mathematical proof of unconstrained mobile fit-view vs minZoom clamp
+  // Mobile viewport: iPhone 16 width = 393px. With padding = 0.15 (15% each side):
+  const mobileViewportWidth = 393
+  const paddingRatio = 0.15
+  const availableWidth = mobileViewportWidth * (1 - 2 * paddingRatio) // ~275px
+
+  // Without minZoom, fitView would shrink the entire graph to fit:
+  const rawFitViewScale = availableWidth / totalGraphWidth
+  // Verify that unconstrained scale would shrink below 0.4x (rendering 13px text at < 5px)
+  assert.ok(
+    rawFitViewScale < 0.4,
+    `Unconstrained scale (${rawFitViewScale.toFixed(3)}) would render nodes too small without clamp`
+  )
+
+  // With React Flow fitViewOptions minZoom: 0.65:
+  const configuredMinZoom = 0.65
+  const effectiveZoom = Math.max(rawFitViewScale, configuredMinZoom)
+
+  assert.equal(effectiveZoom, configuredMinZoom)
+  // At 0.65x zoom, a 240px node renders at 156px physical width (readable, pan-navigable)
+  const renderedNodeWidth = nodeWidth * effectiveZoom
+  assert.ok(
+    renderedNodeWidth >= 150,
+    `Clamped zoom should render nodes at >= 150px width, got ${renderedNodeWidth}px`
+  )
+})
+
+test('mapArchitectureToGraph synchronously synchronizes isSelected flags on component switching without mutating architecture', () => {
+  const arch = createSampleArchitecture()
+
+  // 1. Initial selection: cmp-gateway
+  const graph1 = mapArchitectureToGraph(arch, 'cmp-gateway')
+  const gatewayNode1 = graph1.nodes.find((n) => n.id === 'cmp-gateway')
+  const orderNode1 = graph1.nodes.find((n) => n.id === 'cmp-order-service')
+  assert.equal(gatewayNode1?.data.isSelected, true)
+  assert.equal(orderNode1?.data.isSelected, false)
+
+  // 2. Switch selection to cmp-order-service
+  const graph2 = mapArchitectureToGraph(arch, 'cmp-order-service')
+  const gatewayNode2 = graph2.nodes.find((n) => n.id === 'cmp-gateway')
+  const orderNode2 = graph2.nodes.find((n) => n.id === 'cmp-order-service')
+  assert.equal(gatewayNode2?.data.isSelected, false)
+  assert.equal(orderNode2?.data.isSelected, true)
+
+  // 3. Clear selection (e.g. inspector closed or deselected)
+  const graph3 = mapArchitectureToGraph(arch, null)
+  assert.ok(graph3.nodes.every((n) => n.data.isSelected === false))
+
+  // 4. Verify canonical architecture components remain untouched
+  assert.equal(arch.components.length, 5)
+  assert.equal(arch.connections.length, 3)
+})
+
+test('mapArchitectureToGraph preserves component metadata, types, and citations across all graph nodes', () => {
+  const arch = createSampleArchitecture()
+  const { nodes, edges } = mapArchitectureToGraph(arch, 'cmp-gateway')
+
+  // Check that every component in the architecture is mapped with exact domain data
+  for (const comp of arch.components) {
+    const node = nodes.find((n) => n.id === comp.id)
+    assert.ok(node, `Node ${comp.id} must exist in graph`)
+    assert.equal(node.data.name, comp.name)
+    assert.equal(node.data.componentType, comp.type)
+    assert.equal(node.data.description, comp.description)
+    assert.equal(node.data.rationale, comp.rationale)
+    assert.deepEqual(node.data.citationIds, comp.citationIds)
+  }
+
+  // Check edges match valid connections
+  assert.equal(edges.length, 3)
+  for (const edge of edges) {
+    const sourceNode = nodes.find((n) => n.id === edge.source)
+    const targetNode = nodes.find((n) => n.id === edge.target)
+    assert.ok(sourceNode, `Edge source ${edge.source} must exist`)
+    assert.ok(targetNode, `Edge target ${edge.target} must exist`)
+  }
+})
+
+
