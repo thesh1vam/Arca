@@ -1,0 +1,1040 @@
+{
+  "metadata": {
+    "generatedAt": "2026-10-24T19:46:29.159Z",
+    "datasetName": "arca-rag-evaluation-dataset-v1",
+    "datasetVersion": "1.0.0",
+    "description": "Authoritative evaluation dataset for Arca RAG retrieval pipeline grounded in the 16 verified corpus chunks.",
+    "evaluator": "DeterministicCorpusRetriever (TF-IDF 768-dim in-memory fixture)",
+    "productionParityDisclaimer": "This artifact reflects offline in-memory lexical matching over 16 chunks. It does not measure dense neural embeddings, live Vectorize index performance, or generation model abstention."
+  },
+  "corpusSummary": {
+    "documentsCount": 4,
+    "chunksCount": 16,
+    "chunkIds": [
+      "chk-amazon-dynamo-2007-system-core-architecture-92bca666",
+      "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+      "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+      "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+      "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293",
+      "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f",
+      "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+      "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+      "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+      "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+      "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+      "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+      "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+      "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+      "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e",
+      "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476"
+    ]
+  },
+  "thresholdComparison": {
+    "threshold_0_15": {
+      "minScore": 0.15,
+      "hitRateAt3": 1,
+      "mrr": 1,
+      "unanswerableAccuracy": 0.4,
+      "falsePositivesCount": 3
+    },
+    "threshold_0_24": {
+      "minScore": 0.24,
+      "hitRateAt3": 1,
+      "mrr": 1,
+      "unanswerableAccuracy": 1,
+      "failuresCount": 0
+    },
+    "threshold_0_50": {
+      "minScore": 0.5,
+      "hitRateAt3": 0,
+      "mrr": 0,
+      "unanswerableAccuracy": 1,
+      "failuresCount": 35
+    }
+  },
+  "baselineMetrics": {
+    "totalQueries": 40,
+    "answerableQueries": 35,
+    "unanswerableQueries": 5,
+    "k": 3,
+    "hitRateAtK": 1,
+    "mrr": 1,
+    "unanswerableTrueNegatives": 5,
+    "unanswerableAccuracy": 1,
+    "categoryBreakdown": {
+      "partitioning": {
+        "total": 5,
+        "answerable": 5,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "replication": {
+        "total": 7,
+        "answerable": 7,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "consensus": {
+        "total": 7,
+        "answerable": 7,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "storage": {
+        "total": 5,
+        "answerable": 5,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "messaging": {
+        "total": 5,
+        "answerable": 5,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "caching_networking": {
+        "total": 3,
+        "answerable": 3,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "architecture_patterns": {
+        "total": 3,
+        "answerable": 3,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "unanswerable": {
+        "total": 5,
+        "answerable": 0,
+        "hitRateAtK": 0,
+        "mrr": 0
+      }
+    },
+    "intentBreakdown": {
+      "factual": {
+        "total": 22,
+        "answerable": 22,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "design_tradeoff": {
+        "total": 13,
+        "answerable": 13,
+        "hitRateAtK": 1,
+        "mrr": 1
+      },
+      "unanswerable": {
+        "total": 5,
+        "answerable": 0,
+        "hitRateAtK": 0,
+        "mrr": 0
+      }
+    },
+    "latency": {
+      "meanMs": 0.15,
+      "minMs": 0,
+      "maxMs": 1,
+      "p50Ms": 0,
+      "p95Ms": 1
+    }
+  },
+  "queryLevelResults": [
+    {
+      "queryId": "eval-01",
+      "query": "How does consistent hashing distribute keys and handle node failures without rehashing all data?",
+      "category": "partitioning",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Dynamo consistent hashing details MD5 ring partitioning, token allocation, and minimal key migration upon node changes.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "retrievedScores": [
+        0.30401750333566324
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 1
+    },
+    {
+      "queryId": "eval-02",
+      "query": "What distributed systems problems do virtual nodes or tokens solve on a hash ring?",
+      "category": "partitioning",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Directly answers the three problems solved by virtual nodes: heterogeneity, uniform distribution, and balanced join/leave load.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "retrievedScores": [
+        0.3790740914294384
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 1
+    },
+    {
+      "queryId": "eval-03",
+      "query": "How does Kafka partition topics and use message keys to preserve sequential order?",
+      "category": "partitioning",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Kafka log partitioning chunk explains partition assignment via hash(customerId) % numPartitions and strict intra-partition order.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedScores": [
+        0.43228312440380284
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-04",
+      "query": "How do Kafka partitions act as the unit of parallelism for competing consumers?",
+      "category": "partitioning",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Consumer groups map partitions to distinct consumers, establishing the partition as the unit of parallel consumption.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedScores": [
+        0.36303268534187333
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 1
+    },
+    {
+      "queryId": "eval-05",
+      "query": "Comparing data partitioning strategies: consistent hashing ring vs monotonic partitioned commit logs",
+      "category": "partitioning",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "distributed-data",
+      "rationale": "Cross-cutting design comparison between hash-ring token partitioning (Dynamo) and ordered append-log partitioning (Kafka).",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "retrievedScores": [
+        0.2508189991153698
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-06",
+      "query": "How does Dynamo configure tunable quorum consistency using N, R, and W parameters?",
+      "category": "replication",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Specifies replication factor N, minimum read responses R, and minimum write acknowledgments W.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a"
+      ],
+      "retrievedScores": [
+        0.34929308834720213
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-07",
+      "query": "What condition guarantees that read sets intersect with write sets in a quorum-based store?",
+      "category": "replication",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "States the quorum condition R + W > N ensuring read and write overlap.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a"
+      ],
+      "retrievedScores": [
+        0.30125111717152747
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-08",
+      "query": "How do sloppy quorums maintain write availability during network partitions?",
+      "category": "replication",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Explains sloppy quorums routing writes to alternate healthy nodes when preferred nodes are partitioned.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1"
+      ],
+      "retrievedScores": [
+        0.3337138922922735
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-09",
+      "query": "What is hinted handoff and how does it deliver updates back after a node recovers?",
+      "category": "replication",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Explains hint metadata tagging and gossip-driven handoff back to the restored primary node.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1"
+      ],
+      "retrievedScores": [
+        0.4199141117848274
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-10",
+      "query": "How do vector clocks represent concurrent versions and detect divergent branches in Dynamo?",
+      "category": "replication",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Covers vector clock (node, counter) pairs and divergent branch generation during network partitions.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293"
+      ],
+      "retrievedScores": [
+        0.4820429766716422
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-11",
+      "query": "Why does Dynamo surface sibling vector clock conflicts to the client application instead of resolving them silently?",
+      "category": "replication",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Discusses surfacing siblings for business-logic reconciliation (e.g. shopping cart merges) over automated last-write-wins data loss.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293"
+      ],
+      "retrievedScores": [
+        0.4587278754951646
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 1
+    },
+    {
+      "queryId": "eval-12",
+      "query": "How does Dynamo sacrifice ACID consistency under network partitions to guarantee always-writable shopping carts?",
+      "category": "replication",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "key-value-stores",
+      "rationale": "Dynamo core architecture chunk details sacrificing strong consistency for always-writable availability.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-system-core-architecture-92bca666"
+      ],
+      "retrievedChunkIds": [
+        "chk-amazon-dynamo-2007-system-core-architecture-92bca666"
+      ],
+      "retrievedScores": [
+        0.4654829591943235
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-13",
+      "query": "How does Raft decompose the consensus problem into independent subproblems?",
+      "category": "consensus",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "consensus",
+      "rationale": "Raft consensus decomposition covers leader election, log replication, and safety subproblems.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f"
+      ],
+      "retrievedChunkIds": [
+        "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f"
+      ],
+      "retrievedScores": [
+        0.38857579605124604
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-14",
+      "query": "How many server failures can a Raft cluster of N nodes tolerate while remaining available?",
+      "category": "consensus",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "consensus",
+      "rationale": "Identifies the fault tolerance formula: tolerates up to (N - 1)/2 failures with odd node counts.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f"
+      ],
+      "retrievedChunkIds": [
+        "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f"
+      ],
+      "retrievedScores": [
+        0.3889632714020475
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-15",
+      "query": "What are the three mutually exclusive server roles and transitions in Raft?",
+      "category": "consensus",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "consensus",
+      "rationale": "Details Leader, Follower, and Candidate states and discrete term numbers.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6"
+      ],
+      "retrievedChunkIds": [
+        "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6"
+      ],
+      "retrievedScores": [
+        0.4295288099973087
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-16",
+      "query": "How do randomized election timeouts in Raft prevent split-vote scenarios?",
+      "category": "consensus",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "consensus",
+      "rationale": "Explains randomized timeouts (150ms-300ms) ensuring one candidate times out and wins a majority before others split.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d"
+      ],
+      "retrievedChunkIds": [
+        "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d"
+      ],
+      "retrievedScores": [
+        0.3892414624845163
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-17",
+      "query": "What causes a follower in Raft to increment its term and transition into candidate state?",
+      "category": "consensus",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "consensus",
+      "rationale": "Heartbeat timeout expiration without AppendEntries leads to term increment and transition to candidate role.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+        "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6"
+      ],
+      "retrievedChunkIds": [
+        "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+        "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d"
+      ],
+      "retrievedScores": [
+        0.2948233171442665,
+        0.26196817182081067
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-18",
+      "query": "How does Raft enforce the Election Safety Invariant when voters evaluate RequestVote RPCs?",
+      "category": "consensus",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "consensus",
+      "rationale": "Voters reject candidates whose last log entry term and index are less up-to-date than the voter.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae"
+      ],
+      "retrievedChunkIds": [
+        "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae"
+      ],
+      "retrievedScores": [
+        0.2735626953649303
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-19",
+      "query": "When does a Raft leader consider a proposed log command committed to apply to state machines?",
+      "category": "consensus",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "consensus",
+      "rationale": "A command is committed once replicated across a strict majority of follower nodes.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae"
+      ],
+      "retrievedChunkIds": [
+        "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae"
+      ],
+      "retrievedScores": [
+        0.34150359360815336
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-20",
+      "query": "What is the architectural trade-off between B-Trees and LSM-Trees regarding write amplification and read latency?",
+      "category": "storage",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "storage-engines",
+      "rationale": "Examines B-Trees in-place updates vs LSM-Trees sequential append, Memtable buffering, and SSTable compaction.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedScores": [
+        0.382815986788224
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-21",
+      "query": "Why do traditional B-Trees suffer from write amplification under random write workloads?",
+      "category": "storage",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "storage-engines",
+      "rationale": "WAL overhead and 4KB partial page rewrites cause write amplification during random modifications.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedScores": [
+        0.36324795096852786
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 1
+    },
+    {
+      "queryId": "eval-22",
+      "query": "How do Memtables and immutable SSTables optimize write throughput in LSM-Trees?",
+      "category": "storage",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "storage-engines",
+      "rationale": "Buffering in an in-memory sorted Memtable with commit log appending, flushed sequentially to SSTables on disk.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedScores": [
+        0.3072708013972072
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-23",
+      "query": "Why do LSM storage engines apply Bloom filters to SSTables?",
+      "category": "storage",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "storage-engines",
+      "rationale": "Bloom filters prevent costly random disk seeks for keys absent from an SSTable segment.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedScores": [
+        0.3024517582667365
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-24",
+      "query": "How do background compaction processes in LSM-Trees discard tombstones and superseded keys?",
+      "category": "storage",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "storage-engines",
+      "rationale": "Merge-sort compaction reads multiple SSTables and writes merged outputs, pruning deleted tombstone markers.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "retrievedScores": [
+        0.2885418208917294
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-25",
+      "query": "How does an append-only commit log differ from traditional message brokers that delete consumed messages?",
+      "category": "messaging",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Kafka retains immutable sequential logs on disk, decoupling high-throughput producers from consumer groups.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ],
+      "retrievedScores": [
+        0.4208952594668066
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-26",
+      "query": "How do consumer groups track progress independently using sequential offsets?",
+      "category": "messaging",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Consumer groups maintain independent read offsets, decoupling reader velocities.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "retrievedScores": [
+        0.36267023161638456
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-27",
+      "query": "Why is offset rewindability valuable for event reprocessing and analytics models?",
+      "category": "messaging",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Enables historical stream reprocessing after bug fixes or training new machine learning models.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "retrievedScores": [
+        0.32700036333735666
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-28",
+      "query": "How does Kafka guarantee message ordering within a single partition while scaling horizontally?",
+      "category": "messaging",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Guarantees strict monotonic order inside an individual partition, while horizontal scaling occurs across partitions.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedScores": [
+        0.40169402122099784
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-29",
+      "query": "What role do monotonic integer offsets play in Kafka partition indexing?",
+      "category": "messaging",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Sequential monotonic integer offset acts as the deterministic address of each message in a partition.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "retrievedScores": [
+        0.27639657938621687
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-30",
+      "query": "Why does Kafka avoid maintaining in-memory cache structures in JVM heap memory?",
+      "category": "caching_networking",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "Zero-copy design relies on OS pagecache, avoiding GC pauses and JVM heap duplication.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca"
+      ],
+      "retrievedScores": [
+        0.2674352239784287
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-31",
+      "query": "How does the sendfile system call enable zero-copy network transfer from OS pagecache in Kafka?",
+      "category": "caching_networking",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "event-streaming",
+      "rationale": "sendfile transfers data directly from pagecache into network socket buffer without copying to user-space.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca"
+      ],
+      "retrievedScores": [
+        0.4875182260695343
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-32",
+      "query": "What are the CPU and payload serialization trade-offs between REST JSON and binary Protocol Buffers?",
+      "category": "caching_networking",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "networking-protocols",
+      "rationale": "Examines textual verbosity and CPU parsing overhead of JSON vs compact binary tag encoding of Protobuf.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e"
+      ],
+      "retrievedScores": [
+        0.4146423239112804
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-33",
+      "query": "Why does CQRS separate mutating command models from read query models?",
+      "category": "architecture_patterns",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "event-driven-architecture",
+      "rationale": "Explains disparate read vs write workloads where a single relational schema cannot satisfy both.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476"
+      ],
+      "retrievedScores": [
+        0.258334317454005
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-34",
+      "query": "How are asynchronous read projections rebuilt using stream processors in Event Sourcing?",
+      "category": "architecture_patterns",
+      "intent": "factual",
+      "isUnanswerable": false,
+      "targetDomain": "event-driven-architecture",
+      "rationale": "Describes consuming immutable event logs with stream processors to build denormalized query views.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476"
+      ],
+      "retrievedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476"
+      ],
+      "retrievedScores": [
+        0.3970551113312359
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-35",
+      "query": "Combining Event Sourcing with an append-only distributed commit log for event-driven architectures",
+      "category": "architecture_patterns",
+      "intent": "design_tradeoff",
+      "isUnanswerable": false,
+      "targetDomain": "event-driven-architecture",
+      "rationale": "Cross-cutting design pairing DDIA CQRS/Event Sourcing with Kafka distributed append-only commit logs.",
+      "ambiguityNotes": null,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ],
+      "retrievedChunkIds": [
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ],
+      "retrievedScores": [
+        0.27835935036125237
+      ],
+      "firstRelevantRank": 1,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-36",
+      "query": "How does the Paxos Synod algorithm assign proposal ballot numbers to avoid livelock?",
+      "category": "unanswerable",
+      "intent": "unanswerable",
+      "isUnanswerable": true,
+      "targetDomain": "out-of-domain",
+      "rationale": "Intentionally negative query to measure false-positive retrieval rate on unindexed consensus literature.",
+      "ambiguityNotes": "Paxos Synod multi-decree ballot numbering is not in the curated 4 landmark documents. Raft is the sole consensus literature.",
+      "expectedChunkIds": [],
+      "retrievedChunkIds": [],
+      "retrievedScores": [],
+      "firstRelevantRank": null,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-37",
+      "query": "How does Twitter Snowflake generate 64-bit k-sorted unique IDs using machine IDs and sequence numbers?",
+      "category": "unanswerable",
+      "intent": "unanswerable",
+      "isUnanswerable": true,
+      "targetDomain": "out-of-domain",
+      "rationale": "Tests that the retriever does not hallucinate false positive matches for distributed ID generators.",
+      "ambiguityNotes": "Snowflake 64-bit ID generation algorithms are absent from the approved seed documents.",
+      "expectedChunkIds": [],
+      "retrievedChunkIds": [],
+      "retrievedScores": [],
+      "firstRelevantRank": null,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 1
+    },
+    {
+      "queryId": "eval-38",
+      "query": "How does Redis Cluster migrate hash slots across master nodes during live resharding?",
+      "category": "unanswerable",
+      "intent": "unanswerable",
+      "isUnanswerable": true,
+      "targetDomain": "out-of-domain",
+      "rationale": "Discerning slot-based resharding (Redis) vs consistent hashing tokens (Dynamo). Must return zero relevant matches.",
+      "ambiguityNotes": "Redis Cluster 16384 slot migration is not in the approved seed documents (Dynamo MD5 consistent hashing is present).",
+      "expectedChunkIds": [],
+      "retrievedChunkIds": [],
+      "retrievedScores": [],
+      "firstRelevantRank": null,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-39",
+      "query": "What is the difference between Two-Phase Locking (2PL) and Two-Phase Commit (2PC) in distributed transactions?",
+      "category": "unanswerable",
+      "intent": "unanswerable",
+      "isUnanswerable": true,
+      "targetDomain": "out-of-domain",
+      "rationale": "Tests whether the system avoids returning RPC or storage chunks for concurrency control and 2PC queries.",
+      "ambiguityNotes": "Two-Phase Commit distributed atomic commitment protocols are absent from the short DDIA educational excerpt.",
+      "expectedChunkIds": [],
+      "retrievedChunkIds": [],
+      "retrievedScores": [],
+      "firstRelevantRank": null,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    },
+    {
+      "queryId": "eval-40",
+      "query": "How does Apollo Federation stitch GraphQL schemas across distributed subgraphs with @key directives?",
+      "category": "unanswerable",
+      "intent": "unanswerable",
+      "isUnanswerable": true,
+      "targetDomain": "out-of-domain",
+      "rationale": "Tests out-of-domain query handling for modern API gateway / federation patterns.",
+      "ambiguityNotes": "GraphQL schema federation and @key directives are not covered in the knowledge base.",
+      "expectedChunkIds": [],
+      "retrievedChunkIds": [],
+      "retrievedScores": [],
+      "firstRelevantRank": null,
+      "hitAt3": true,
+      "reciprocalRank": 1,
+      "executionTimeMs": 0
+    }
+  ]
+}
