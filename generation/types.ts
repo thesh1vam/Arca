@@ -98,15 +98,34 @@ export class GenerationParsingError extends GenerationError {
 }
 
 /**
- * Thrown when the parsed model output violates the canonical architecture Zod schema.
+ * Thrown when an architecture or generation payload violates validation contracts.
+ * Discriminates between client-side input validation errors and server-side model output schema failures.
  */
 export class ArchitectureValidationError extends GenerationError {
   readonly details?: readonly ApiErrorDetail[]
+  readonly stage: 'input' | 'output'
 
-  constructor(message: string, details?: readonly ApiErrorDetail[]) {
-    super(message, 'INVALID_INPUT')
+  constructor(
+    message: string,
+    details?: readonly ApiErrorDetail[],
+    stage: 'input' | 'output' = 'input'
+  ) {
+    super(message, stage === 'input' ? 'INVALID_INPUT' : 'INTERNAL_ERROR')
     this.name = 'ArchitectureValidationError'
     this.details = details
+    this.stage = stage
+  }
+}
+
+/**
+ * Thrown when the mandatory architecture context (system prompt, question,
+ * instructions, selected component, and minimal structural topology) cannot fit
+ * within the prompt character budget (24,000 characters).
+ */
+export class PromptContextOverflowError extends ArchitectureValidationError {
+  constructor(message: string) {
+    super(message, undefined, 'input')
+    this.name = 'PromptContextOverflowError'
   }
 }
 
@@ -131,3 +150,14 @@ export class ArchitectureGroundingError extends GenerationError {
     this.name = 'ArchitectureGroundingError'
   }
 }
+
+/**
+ * Thrown when an explanation is requested for a component ID that does not exist in the architecture.
+ */
+export class ComponentNotFoundError extends GenerationError {
+  constructor(componentId: string) {
+    super(`Component "${componentId}" was not found in the provided architecture.`, 'RESOURCE_NOT_FOUND')
+    this.name = 'ComponentNotFoundError'
+  }
+}
+
