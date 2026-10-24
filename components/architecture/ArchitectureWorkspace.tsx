@@ -8,21 +8,36 @@
  * matching the Google Stitch design system.
  */
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Footer } from '@/components/shell'
 import {
   useArchitectureState,
+  useQaState,
   useSelectionState,
   useUiState,
 } from '@/state'
 import { ArchitectureDiagram } from './ArchitectureDiagram'
+import { ArchitectureQaDrawer } from './ArchitectureQaDrawer'
 import { ComponentInspector } from './ComponentInspector'
 
 export function ArchitectureWorkspace() {
   const { architecture, generationRequest } = useArchitectureState()
   const { selectedComponentId, setSelectedComponentId, clearSelectedComponent } =
     useSelectionState()
+  const { messages, clearMessages } = useQaState()
   const { goToHome } = useUiState()
+
+  const [isQaOpen, setIsQaOpen] = useState(false)
+  const prevArchitectureIdRef = useRef(architecture?.id)
+
+  // Reset Q&A and drawer state if a new architecture replaces the current one
+  useEffect(() => {
+    if (architecture && architecture.id !== prevArchitectureIdRef.current) {
+      prevArchitectureIdRef.current = architecture.id
+      clearMessages()
+      setIsQaOpen(false)
+    }
+  }, [architecture, clearMessages])
 
   // Reset selection if active selectedComponentId is not in current architecture
   useEffect(() => {
@@ -53,13 +68,13 @@ export function ArchitectureWorkspace() {
       <div className="absolute inset-0 blueprint-grid pointer-events-none opacity-30 z-0"></div>
 
       {/* TOP WORKSPACE NAVIGATION BAR */}
-      <header className="w-full h-14 px-gutter flex items-center justify-between border-b border-outline-variant bg-surface select-none z-20 shrink-0">
-        <div className="flex items-center space-x-6">
+      <header className="w-full h-14 px-3 sm:px-gutter flex items-center justify-between border-b border-outline-variant bg-surface select-none z-20 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0 flex-1 mr-2">
           {/* Back to Home Action */}
           <button
             type="button"
             onClick={goToHome}
-            className="flex items-center gap-2 font-label-md text-label-md text-secondary hover:text-primary transition-colors duration-150 cursor-pointer tracking-wider uppercase"
+            className="flex items-center gap-1 sm:gap-2 font-label-md text-xs sm:text-label-md text-secondary hover:text-primary transition-colors duration-150 cursor-pointer tracking-wider uppercase shrink-0"
           >
             <span
               className="material-symbols-outlined text-[16px] leading-none"
@@ -70,15 +85,15 @@ export function ArchitectureWorkspace() {
             <span>PROMPT</span>
           </button>
 
-          <div className="w-[1px] h-4 bg-outline-variant"></div>
+          <div className="w-[1px] h-4 bg-outline-variant shrink-0"></div>
 
           {/* Architecture Title and Subtitle */}
-          <div className="flex items-center gap-3">
-            <span className="font-display text-headline-sm tracking-tight text-on-surface font-semibold truncate max-w-md">
+          <div className="flex items-center gap-2 min-w-0 truncate">
+            <span className="font-display text-xs sm:text-headline-sm tracking-tight text-on-surface font-semibold truncate">
               {architecture?.title ?? 'SYSTEM ARCHITECTURE'}
             </span>
             {architecture && (
-              <span className="font-label-sm text-label-sm text-outline tracking-wider uppercase">
+              <span className="font-label-sm text-[10px] sm:text-label-sm text-outline tracking-wider uppercase shrink-0 hidden xs:inline-block">
                 V.{architecture.version ?? '1.0.0'}
               </span>
             )}
@@ -86,45 +101,70 @@ export function ArchitectureWorkspace() {
         </div>
 
         {/* Right Stats & Controls */}
-        <div className="flex items-center space-x-6">
+        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
           {architecture && (
-            <div className="flex items-center gap-4 text-secondary font-label-sm text-label-sm tracking-wider">
-              <span>
-                {architecture.components.length}{' '}
-                {architecture.components.length === 1 ? 'NODE' : 'NODES'}
-              </span>
-              <span className="text-outline-variant">/</span>
-              <span>
-                {architecture.connections.length}{' '}
-                {architecture.connections.length === 1 ? 'EDGE' : 'EDGES'}
-              </span>
-            </div>
+            <>
+              {/* Desktop / Tablet Stats */}
+              <div className="hidden sm:flex items-center gap-3 text-secondary font-label-sm text-label-sm tracking-wider">
+                <span>
+                  {architecture.components.length}{' '}
+                  {architecture.components.length === 1 ? 'NODE' : 'NODES'}
+                </span>
+                <span className="text-outline-variant">/</span>
+                <span>
+                  {architecture.connections.length}{' '}
+                  {architecture.connections.length === 1 ? 'EDGE' : 'EDGES'}
+                </span>
+              </div>
+              {/* Compact Mobile Stats */}
+              <div className="flex sm:hidden items-center text-[10px] text-outline font-label-sm font-mono">
+                <span>{architecture.components.length}N/{architecture.connections.length}E</span>
+              </div>
+            </>
+          )}
+
+          {/* Architecture Q&A Toggle Action */}
+          {architecture && (
+            <button
+              type="button"
+              onClick={() => setIsQaOpen((prev) => !prev)}
+              className={`px-2 py-0.5 sm:px-2.5 sm:py-1 border text-[9px] sm:text-[10px] tracking-wider uppercase font-label-sm transition-colors shrink-0 flex items-center gap-1 ${
+                isQaOpen
+                  ? 'border-primary bg-primary/10 text-primary font-bold'
+                  : 'border-outline-variant bg-surface-container hover:bg-surface-container-high text-secondary hover:text-on-surface'
+              }`}
+              title="Toggle Architecture Q&A"
+            >
+              <span className="material-symbols-outlined text-[13px] leading-none">forum</span>
+              <span>Q&A{messages.length > 0 ? ` (${messages.length})` : ''}</span>
+            </button>
           )}
 
           {selectedComponentId && (
             <button
               type="button"
               onClick={clearSelectedComponent}
-              className="px-2.5 py-1 border border-outline-variant bg-surface-container hover:bg-surface-container-high text-secondary hover:text-on-surface font-label-sm text-[10px] tracking-wider uppercase transition-colors"
+              className="px-2 py-0.5 sm:px-2.5 sm:py-1 border border-outline-variant bg-surface-container hover:bg-surface-container-high text-secondary hover:text-on-surface font-label-sm text-[9px] sm:text-[10px] tracking-wider uppercase transition-colors shrink-0"
             >
-              CLEAR SELECTION
+              <span className="hidden sm:inline">CLEAR SELECTION</span>
+              <span className="sm:hidden">CLEAR</span>
             </button>
           )}
         </div>
       </header>
 
       {/* MAIN DIAGRAM WORKSPACE AREA */}
-      <main className="flex-1 relative flex overflow-hidden z-10">
+      <main className="flex-1 relative flex overflow-hidden z-10 min-w-0 min-h-0">
         {/* State 1: Generating / Loading */}
         {generationRequest.status === 'pending' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-surface/90 z-30">
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-4 bg-surface/90 z-30">
             <div className="flex items-center gap-3 mb-4">
               <span className="w-2 h-2 bg-primary-container inline-block animate-ping"></span>
               <span className="font-label-md text-label-md text-primary tracking-widest uppercase">
                 [ STAGE.SYNTHESIS // COMPUTING TOPOLOGY ]
               </span>
             </div>
-            <h2 className="font-headline-md text-on-surface font-display mb-2">
+            <h2 className="font-headline-md text-on-surface font-display mb-2 text-center">
               Generating System Architecture...
             </h2>
             <p className="font-body-md text-secondary max-w-md text-center">
@@ -135,8 +175,8 @@ export function ArchitectureWorkspace() {
 
         {/* State 2: Generation Error */}
         {generationRequest.status === 'error' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-8 bg-surface/95 z-30">
-            <div className="border border-error/40 bg-surface-container-low max-w-lg p-6 text-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-4 sm:p-8 bg-surface/95 z-30">
+            <div className="border border-error/40 bg-surface-container-low max-w-lg p-4 sm:p-6 text-center mx-4">
               <div className="flex items-center justify-center gap-2 text-error font-label-sm mb-3">
                 <span className="material-symbols-outlined text-[18px]">error</span>
                 <span>COMPILATION FAILED</span>
@@ -161,8 +201,8 @@ export function ArchitectureWorkspace() {
 
         {/* State 3: Empty (no architecture loaded) */}
         {!architecture && generationRequest.status !== 'pending' && generationRequest.status !== 'error' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-8 z-20">
-            <div className="text-center max-w-md">
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-4 sm:p-8 z-20">
+            <div className="text-center max-w-md mx-4">
               <span className="font-label-sm text-label-sm text-outline tracking-widest uppercase mb-2 block">
                 [ CANVAS.EMPTY ]
               </span>
@@ -185,9 +225,9 @@ export function ArchitectureWorkspace() {
 
         {/* State 4: Valid Architecture Graph Canvas */}
         {architecture && (
-          <div className="w-full h-full relative flex">
+          <div className="w-full h-full relative flex min-w-0 min-h-0 overflow-hidden">
             {/* React Flow Graph Visualizer */}
-            <div className="flex-1 h-full relative">
+            <div className="flex-1 w-full h-full min-w-0 min-h-0 relative">
               <ArchitectureDiagram
                 architecture={architecture}
                 selectedComponentId={selectedComponentId}
@@ -195,14 +235,27 @@ export function ArchitectureWorkspace() {
               />
             </div>
 
-            {/* Selected Component Detail Drawer (Sidebar / Strip) */}
-            {selectedComponent && (
+            {/* Architecture Q&A Drawer */}
+            {isQaOpen && (
+              <ArchitectureQaDrawer
+                architecture={architecture}
+                selectedComponentId={selectedComponentId}
+                onSelectComponent={setSelectedComponentId}
+                onClose={() => setIsQaOpen(false)}
+                onSwitchToInspector={() => setIsQaOpen(false)}
+                hasSelectedComponent={Boolean(selectedComponent)}
+              />
+            )}
+
+            {/* Selected Component Detail Drawer (When not in Q&A mode) */}
+            {!isQaOpen && selectedComponent && (
               <ComponentInspector
                 key={selectedComponent.id}
                 component={selectedComponent}
                 architecture={architecture}
                 onClose={clearSelectedComponent}
                 onSelectComponent={setSelectedComponentId}
+                onSwitchToQa={() => setIsQaOpen(true)}
               />
             )}
           </div>

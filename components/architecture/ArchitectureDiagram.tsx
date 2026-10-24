@@ -158,7 +158,7 @@ export function ArchitectureDiagram({
         onSelectionChange={handleSelectionChange}
         defaultEdgeOptions={defaultEdgeOptions}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={{ padding: 0.15, minZoom: 0.65, maxZoom: 1.1 }}
         minZoom={0.2}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
@@ -171,8 +171,9 @@ export function ArchitectureDiagram({
           color="rgba(88, 66, 60, 0.4)"
         />
         <Controls
+          position="bottom-left"
           showInteractive={false}
-          className="!bg-surface-container !border !border-outline-variant !rounded-none !shadow-md [&>button]:!bg-surface-container [&>button]:!border-outline-variant [&>button]:!fill-on-surface [&>button:hover]:!bg-surface-container-high"
+          className="!bg-surface-container !border !border-outline-variant !rounded-none !shadow-md mb-14 sm:mb-2 ml-2 [&>button]:!bg-surface-container [&>button]:!border-outline-variant [&>button]:!fill-on-surface [&>button:hover]:!bg-surface-container-high"
         />
       </ReactFlow>
     </div>
