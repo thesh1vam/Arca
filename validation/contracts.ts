@@ -15,6 +15,7 @@ import type {
   GenerateArchitectureOptions,
   GenerateArchitectureRequest,
   QaRequest,
+  QaResponse,
 } from '@/contracts'
 import { architectureSchema } from './architecture.ts'
 import { citationSchema } from './citation.ts'
@@ -75,10 +76,27 @@ export const explainComponentResponseSchema: z.ZodType<ExplainComponentResponse>
  * Validation schema for architecture-aware Q&A requests (POST /api/qa).
  */
 export const qaRequestSchema: z.ZodType<QaRequest> = z.object({
-  question: z.string().min(1, 'Question cannot be empty'),
+  question: z
+    .string()
+    .trim()
+    .min(1, 'Question cannot be empty')
+    .max(2000, 'Question cannot exceed 2000 characters'),
   architecture: architectureSchema,
   selectedComponentId: z.string().nullable().optional(),
-  conversationHistory: z.array(qaMessageSchema).optional(),
+  conversationHistory: z
+    .array(qaMessageSchema)
+    .max(30, 'Conversation history cannot exceed 30 messages')
+    .optional(),
+})
+
+/**
+ * Validation schema for architecture-aware Q&A responses (POST /api/qa).
+ */
+export const qaResponseSchema: z.ZodType<QaResponse> = z.object({
+  answer: z.string().min(1, 'Answer content cannot be empty'),
+  message: qaMessageSchema,
+  citations: z.array(citationSchema),
+  referencedComponentIds: z.array(z.string()).optional(),
 })
 
 /**
@@ -89,4 +107,6 @@ export type ValidatedGenerateArchitectureRequest = z.infer<typeof generateArchit
 export type ValidatedExplainComponentRequest = z.infer<typeof explainComponentRequestSchema>
 export type ValidatedExplainComponentResponse = z.infer<typeof explainComponentResponseSchema>
 export type ValidatedQaRequest = z.infer<typeof qaRequestSchema>
+export type ValidatedQaResponse = z.infer<typeof qaResponseSchema>
+
 
