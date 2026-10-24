@@ -66,6 +66,7 @@ export interface ComponentInspectorProps {
   readonly architecture: Architecture
   readonly onClose: () => void
   readonly onSelectComponent: (componentId: string) => void
+  readonly onSwitchToQa?: () => void
 }
 
 export function ComponentInspector({
@@ -73,12 +74,14 @@ export function ComponentInspector({
   architecture,
   onClose,
   onSelectComponent,
+  onSwitchToQa,
 }: ComponentInspectorProps) {
   const [focus, setFocus] = useState<ComponentExplanationFocus>('all')
   const [customQuery, setCustomQuery] = useState('')
   const [explanationData, setExplanationData] = useState<ExplainComponentResponse | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [isMobileMinimized, setIsMobileMinimized] = useState(false)
   const abortControllerRef = useRef<AbortController | null>(null)
 
   const [prevComponentId, setPrevComponentId] = useState(component.id)
@@ -88,6 +91,7 @@ export function ComponentInspector({
     setErrorMessage(null)
     setCustomQuery('')
     setIsLoading(false)
+    setIsMobileMinimized(false)
   }
 
   // Abort any in-flight explanation requests when component changes or unmounts
@@ -168,32 +172,97 @@ export function ComponentInspector({
     }
   }
 
+  if (isMobileMinimized) {
+    return (
+      <div
+        data-testid="selected-component-inspector-dock"
+        className="absolute bottom-0 left-0 right-0 z-30 h-12 bg-surface-container border-t border-outline-variant flex items-center justify-between px-3 shadow-2xl lg:hidden select-none"
+      >
+        <div
+          className="flex items-center gap-2 min-w-0 cursor-pointer flex-1 mr-2"
+          onClick={() => setIsMobileMinimized(false)}
+        >
+          <span className="font-label-sm text-[9px] uppercase tracking-wider text-primary font-bold px-1.5 py-0.5 border border-primary/30 bg-primary/10 shrink-0">
+            [{component.type}]
+          </span>
+          <span className="font-display text-[12px] text-on-surface font-semibold truncate">
+            {component.name}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsMobileMinimized(false)}
+            className="px-2 py-1 bg-primary-container text-on-primary-container font-label-sm text-[10px] uppercase font-bold tracking-wider hover:bg-primary transition-colors flex items-center gap-0.5"
+            title="Expand inspector details"
+          >
+            <span>DETAILS</span>
+            <span className="text-[12px] leading-none">▲</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-secondary hover:text-on-surface font-label-sm text-xs cursor-pointer p-1 transition-colors"
+            title="Deselect component"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <aside
       data-testid="selected-component-inspector"
-      className="max-w-full w-full sm:w-80 md:w-96 h-full border-l border-outline-variant bg-surface-container-low flex flex-col z-20 overflow-y-auto select-text shrink-0"
+      className="absolute bottom-0 left-0 right-0 z-30 max-h-[60dvh] sm:max-h-full sm:top-0 sm:bottom-0 sm:left-auto sm:right-0 sm:w-80 md:w-96 sm:border-l sm:border-t-0 border-t border-outline-variant bg-surface-container-low flex flex-col shadow-2xl lg:shadow-none lg:static lg:h-full lg:w-96 lg:border-l lg:border-t-0 lg:shrink-0 select-text overflow-hidden"
     >
       {/* Drawer Header Tray */}
-      <div className="px-4 py-3 border-b border-outline-variant flex items-center justify-between bg-surface-container sticky top-0 z-30">
-        <div className="flex items-center gap-2">
-          <span className="font-label-sm text-[10px] uppercase tracking-wider text-primary font-bold px-1.5 py-0.5 border border-primary/30 bg-primary/10">
+      <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-outline-variant flex items-center justify-between bg-surface-container sticky top-0 z-30 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="font-label-sm text-[10px] uppercase tracking-wider text-primary font-bold px-1.5 py-0.5 border border-primary/30 bg-primary/10 shrink-0">
             [{component.type}]
           </span>
-          <span className="font-label-sm text-[10px] text-outline font-mono">
+          <span className="font-label-sm text-[10px] text-outline font-mono truncate">
             {component.id}
           </span>
+          {onSwitchToQa && (
+            <button
+              type="button"
+              onClick={onSwitchToQa}
+              className="px-1.5 py-0.5 font-label-sm text-[9px] uppercase tracking-wider text-secondary hover:text-on-surface border border-outline-variant hover:border-outline bg-surface transition-colors shrink-0 ml-1"
+              title="Open Q&A panel"
+            >
+              Q&A
+            </button>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="text-secondary hover:text-on-surface font-label-sm text-xs cursor-pointer p-1 transition-colors"
-          title="Close component inspector"
-        >
-          ✕
-        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Mobile/Tablet Minimize to Canvas Button */}
+          <button
+            type="button"
+            onClick={() => setIsMobileMinimized(true)}
+            className="lg:hidden text-secondary hover:text-primary font-label-sm text-[10px] uppercase tracking-wider px-1.5 py-0.5 border border-outline-variant bg-surface flex items-center gap-0.5 transition-colors"
+            title="Minimize to view diagram"
+          >
+            <span>DIAGRAM</span>
+            <span className="text-[10px] leading-none">▼</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-secondary hover:text-on-surface font-label-sm text-xs cursor-pointer p-1 transition-colors"
+            title="Close component inspector"
+          >
+            ✕
+          </button>
+        </div>
       </div>
 
-      <div className="p-4 space-y-5">
+      <div className="p-3 sm:p-4 space-y-4 sm:space-y-5 overflow-y-auto flex-1 min-h-0">
         {/* Component Title & Purpose */}
         <div>
           <h3 className="font-display text-headline-sm text-on-surface font-semibold mb-1">

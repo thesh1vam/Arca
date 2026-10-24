@@ -9,4 +9,6 @@ export * from './ArchitectureNodeComponent'
 export * from './ArchitectureDiagram'
 export * from './ArchitectureWorkspace'
 export * from './ComponentInspector'
+export * from './ArchitectureQaDrawer'
+
 
