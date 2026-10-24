@@ -83,6 +83,54 @@ export function extractResponseText(res: unknown): string {
 }
 
 /**
+ * Normalizes error messages and status codes from Cloudflare Workers AI.
+ * Distinguishes rate limits and quota exhaustion (429/10016) from model deprecation (5028),
+ * execution timeouts, network errors, and unexpected internal responses.
+ */
+export function normalizeWorkersAiError(
+  err: unknown,
+  httpStatus?: number
+): GenerationProviderError {
+  if (err instanceof GenerationProviderError) {
+    return err
+  }
+
+  const rawMsg = err instanceof Error ? err.message : String(err)
+  const isRateLimit =
+    httpStatus === 429 ||
+    /rate\s*limit|quota\s*exceeded|10016/i.test(rawMsg)
+
+  if (isRateLimit) {
+    return new GenerationProviderError(
+      `Workers AI rate limit or quota exceeded: ${rawMsg}`,
+      'RATE_LIMITED'
+    )
+  }
+
+  if (/5028|deprecated/i.test(rawMsg)) {
+    return new GenerationProviderError(
+      `Workers AI model deprecated or unavailable: ${rawMsg}`,
+      'SERVICE_UNAVAILABLE'
+    )
+  }
+
+  if (
+    /timeout|timed\s*out/i.test(rawMsg) ||
+    (err instanceof DOMException && err.name === 'TimeoutError')
+  ) {
+    return new GenerationProviderError(
+      `Workers AI request timed out: ${rawMsg}`,
+      'SERVICE_UNAVAILABLE'
+    )
+  }
+
+  return new GenerationProviderError(
+    `Workers AI provider error: ${rawMsg}`,
+    'SERVICE_UNAVAILABLE'
+  )
+}
+
+/**
  * Cloudflare Workers AI Text Generation Provider.
  * Supports native edge bindings and REST API invocation with timeout and error handling.
  */
@@ -160,10 +208,7 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
         return outputText
       } catch (err) {
         if (err instanceof GenerationProviderError) throw err
-        throw new GenerationProviderError(
-          `Workers AI binding execution failed: ${err instanceof Error ? err.message : String(err)}`,
-          'SERVICE_UNAVAILABLE'
-        )
+        throw normalizeWorkersAiError(err)
       } finally {
         if (timerId !== undefined) {
           clearTimeout(timerId)
@@ -190,23 +235,14 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
         signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'TimeoutError') {
-        throw new GenerationProviderError(
-          `Workers AI REST request timed out after ${timeoutMs}ms.`,
-          'SERVICE_UNAVAILABLE'
-        )
-      }
-      throw new GenerationProviderError(
-        `Network error during Workers AI request: ${err instanceof Error ? err.message : String(err)}`,
-        'SERVICE_UNAVAILABLE'
-      )
+      throw normalizeWorkersAiError(err)
     }
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '')
-      throw new GenerationProviderError(
+      throw normalizeWorkersAiError(
         `Workers AI generation failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`,
-        response.status === 429 ? 'RATE_LIMITED' : 'SERVICE_UNAVAILABLE'
+        response.status
       )
     }
 
@@ -222,14 +258,21 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
 
     const typedData = data as {
       readonly success?: boolean
-      readonly errors?: readonly { readonly message: string }[]
+      readonly errors?: readonly { readonly message: string; readonly code?: number }[]
       readonly result?: unknown
     }
 
     if (typedData.success === false) {
       const errMsg =
         typedData.errors?.map((e) => e.message).join('; ') || 'Unknown Workers AI error'
-      throw new GenerationProviderError(`Workers AI error: ${errMsg}`, 'SERVICE_UNAVAILABLE')
+      const isRateLimit =
+        /rate\s*limit|quota|10016/i.test(errMsg) ||
+        (Array.isArray(typedData.errors) &&
+          typedData.errors.some((e) => e.code === 10016))
+      throw new GenerationProviderError(
+        `Workers AI error: ${errMsg}`,
+        isRateLimit ? 'RATE_LIMITED' : 'SERVICE_UNAVAILABLE'
+      )
     }
 
     const outputText = extractResponseText(data)
