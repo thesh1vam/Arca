@@ -25,5 +25,9 @@ export * from './contracts'
 // Semantic Retrieval Schemas
 export * from './retrieval'
 
+// Evaluation Schemas
+export * from './evaluation'
+
 // Error Mapping & Validation Helpers
 export * from './error'
+
