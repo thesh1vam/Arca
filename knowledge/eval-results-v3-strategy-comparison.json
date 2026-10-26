@@ -1,0 +1,3113 @@
+{
+  "metadata": {
+    "timestamp": "2026-10-26T18:41:01.703Z",
+    "datasetName": "arca-rag-evaluation-dataset-v2-augmented",
+    "totalQueries": 50,
+    "answerableCount": 40,
+    "unanswerableCount": 10,
+    "corpusChunksCount": 16,
+    "rrfK": 60,
+    "bm25Parameters": {
+      "k1": 1.2,
+      "b": 0.75
+    }
+  },
+  "summaries": {
+    "semanticBaseline": {
+      "name": "Semantic Baseline (Vectorize bge-base-en-v1.5)",
+      "totalQueries": 50,
+      "answerableQueries": 40,
+      "unanswerableQueries": 10,
+      "hitRateAt3": 1,
+      "mrr": 0.9625,
+      "answerableHits": 40,
+      "falseNegatives": 0,
+      "falsePositives": 10,
+      "paraphraseHitRateAt3": 1,
+      "paraphraseMrr": 1,
+      "crossCuttingEval05Rank": 2,
+      "crossCuttingEval35Rank": 1
+    },
+    "lexicalBaseline": {
+      "name": "Lexical Baseline (BM25)",
+      "totalQueries": 50,
+      "answerableQueries": 40,
+      "unanswerableQueries": 10,
+      "hitRateAt3": 0.975,
+      "mrr": 0.98,
+      "answerableHits": 39,
+      "falseNegatives": 1,
+      "falsePositives": 10,
+      "paraphraseHitRateAt3": 0.8,
+      "paraphraseMrr": 0.84,
+      "crossCuttingEval05Rank": 1,
+      "crossCuttingEval35Rank": 1
+    },
+    "hybridRrf": {
+      "name": "Hybrid RRF (Semantic + BM25, k=60)",
+      "totalQueries": 50,
+      "answerableQueries": 40,
+      "unanswerableQueries": 10,
+      "hitRateAt3": 1,
+      "mrr": 0.9875,
+      "answerableHits": 40,
+      "falseNegatives": 0,
+      "falsePositives": 10,
+      "paraphraseHitRateAt3": 1,
+      "paraphraseMrr": 0.9,
+      "crossCuttingEval05Rank": 1,
+      "crossCuttingEval35Rank": 1
+    }
+  },
+  "regressions": [
+    {
+      "queryId": "eval-p02",
+      "query": "What distinct operational states can a cluster participant cycle between during consensus leadership shifts?",
+      "category": "consensus",
+      "semanticRank": 1,
+      "hybridRank": 2,
+      "reason": "BM25 term mismatch or adjacent token noise diluted strong dense semantic signal, demoting relevant chunk rank."
+    }
+  ],
+  "improvements": [
+    {
+      "queryId": "eval-05",
+      "query": "Comparing data partitioning strategies: consistent hashing ring vs monotonic partitioned commit logs",
+      "category": "partitioning",
+      "semanticRank": 2,
+      "hybridRank": 1
+    },
+    {
+      "queryId": "eval-17",
+      "query": "What causes a follower in Raft to increment its term and transition into candidate state?",
+      "category": "consensus",
+      "semanticRank": 2,
+      "hybridRank": 1
+    },
+    {
+      "queryId": "eval-34",
+      "query": "How are asynchronous read projections rebuilt using stream processors in Event Sourcing?",
+      "category": "architecture_patterns",
+      "semanticRank": 2,
+      "hybridRank": 1
+    }
+  ],
+  "crossCuttingAnalysis": {
+    "eval05": {
+      "query": "Comparing data partitioning strategies: consistent hashing ring vs monotonic partitioned commit logs",
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "semanticRank": 2,
+      "lexicalRank": 1,
+      "hybridRank": 1,
+      "hybridTop3Ids": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ]
+    },
+    "eval35": {
+      "query": "Combining Event Sourcing with an append-only distributed commit log for event-driven architectures",
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ],
+      "semanticRank": 1,
+      "lexicalRank": 1,
+      "hybridRank": 1,
+      "hybridTop3Ids": [
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ]
+    }
+  },
+  "queryEvaluations": [
+    {
+      "queryId": "eval-01",
+      "query": "How does consistent hashing distribute keys and handle node failures without rehashing all data?",
+      "category": "partitioning",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.83201534,
+      "lexicalRank": 1,
+      "lexicalScore": 13.3378,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.83201534,
+          "lexicalRank": 1,
+          "lexicalScore": 13.3378,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.031054,
+          "semanticRank": 2,
+          "semanticScore": 0.7625744,
+          "lexicalRank": 7,
+          "lexicalScore": 1.6217,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.031025,
+          "semanticRank": 6,
+          "semanticScore": 0.68755645,
+          "lexicalRank": 3,
+          "lexicalScore": 3.3959,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-02",
+      "query": "What distributed systems problems do virtual nodes or tokens solve on a hash ring?",
+      "category": "partitioning",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8376368,
+      "lexicalRank": 1,
+      "lexicalScore": 17.847,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8376368,
+          "lexicalRank": 1,
+          "lexicalScore": 17.847,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.7328377,
+          "lexicalRank": 2,
+          "lexicalScore": 4.7262,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.03101,
+          "semanticRank": 5,
+          "semanticScore": 0.67868185,
+          "lexicalRank": 4,
+          "lexicalScore": 3.2067,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-03",
+      "query": "How does Kafka partition topics and use message keys to preserve sequential order?",
+      "category": "partitioning",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8469593,
+      "lexicalRank": 1,
+      "lexicalScore": 15.3058,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8469593,
+          "lexicalRank": 1,
+          "lexicalScore": 15.3058,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.72575593,
+          "lexicalRank": 2,
+          "lexicalScore": 6.2707,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.032002,
+          "semanticRank": 2,
+          "semanticScore": 0.76907617,
+          "lexicalRank": 3,
+          "lexicalScore": 3.6203,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-04",
+      "query": "How do Kafka partitions act as the unit of parallelism for competing consumers?",
+      "category": "partitioning",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8272795,
+      "lexicalRank": 1,
+      "lexicalScore": 14.1347,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8272795,
+          "lexicalRank": 1,
+          "lexicalScore": 14.1347,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.7633887,
+          "lexicalRank": 2,
+          "lexicalScore": 5.8114,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Consumer Groups & Offset Management"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.031498,
+          "semanticRank": 4,
+          "semanticScore": 0.72661895,
+          "lexicalRank": 3,
+          "lexicalScore": 2.3556,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-05",
+      "query": "Comparing data partitioning strategies: consistent hashing ring vs monotonic partitioned commit logs",
+      "category": "partitioning",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "semanticRank": 2,
+      "semanticScore": 0.7597884,
+      "lexicalRank": 1,
+      "lexicalScore": 12.4005,
+      "hybridRank": 1,
+      "hybridScore": 0.032522,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 0.5,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "improved",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.032522,
+          "semanticRank": 2,
+          "semanticScore": 0.7597884,
+          "lexicalRank": 1,
+          "lexicalScore": 12.4005,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.7183735,
+          "lexicalRank": 2,
+          "lexicalScore": 7.8971,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.031025,
+          "semanticRank": 6,
+          "semanticScore": 0.68408996,
+          "lexicalRank": 3,
+          "lexicalScore": 6.7419,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-06",
+      "query": "How does Dynamo configure tunable quorum consistency using N, R, and W parameters?",
+      "category": "replication",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.90401447,
+      "lexicalRank": 1,
+      "lexicalScore": 12.5122,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.90401447,
+          "lexicalRank": 1,
+          "lexicalScore": 12.5122,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.031754,
+          "semanticRank": 2,
+          "semanticScore": 0.7833152,
+          "lexicalRank": 4,
+          "lexicalScore": 1.8336,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.031258,
+          "semanticRank": 3,
+          "semanticScore": 0.7436304,
+          "lexicalRank": 5,
+          "lexicalScore": 1.7158,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-07",
+      "query": "What condition guarantees that read sets intersect with write sets in a quorum-based store?",
+      "category": "replication",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.76205456,
+      "lexicalRank": 1,
+      "lexicalScore": 16.2694,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.76205456,
+          "lexicalRank": 1,
+          "lexicalScore": 16.2694,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032002,
+          "semanticRank": 2,
+          "semanticScore": 0.7319008,
+          "lexicalRank": 3,
+          "lexicalScore": 2.8218,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+          "rrfScore": 0.030835,
+          "semanticRank": 8,
+          "semanticScore": 0.6631968,
+          "lexicalRank": 2,
+          "lexicalScore": 3.1121,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "CQRS & Event Sourcing Patterns"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-08",
+      "query": "How do sloppy quorums maintain write availability during network partitions?",
+      "category": "replication",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8473239,
+      "lexicalRank": 1,
+      "lexicalScore": 11.3648,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8473239,
+          "lexicalRank": 1,
+          "lexicalScore": 11.3648,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.031754,
+          "semanticRank": 2,
+          "semanticScore": 0.7548308,
+          "lexicalRank": 4,
+          "lexicalScore": 3.6968,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.030366,
+          "semanticRank": 9,
+          "semanticScore": 0.6662084,
+          "lexicalRank": 3,
+          "lexicalScore": 3.7994,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-09",
+      "query": "What is hinted handoff and how does it deliver updates back after a node recovers?",
+      "category": "replication",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7642512,
+      "lexicalRank": 1,
+      "lexicalScore": 14.147,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7642512,
+          "lexicalRank": 1,
+          "lexicalScore": 14.147,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.031754,
+          "semanticRank": 4,
+          "semanticScore": 0.62810135,
+          "lexicalRank": 2,
+          "lexicalScore": 1.7158,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.031258,
+          "semanticRank": 5,
+          "semanticScore": 0.59905094,
+          "lexicalRank": 3,
+          "lexicalScore": 1.5902,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-10",
+      "query": "How do vector clocks represent concurrent versions and detect divergent branches in Dynamo?",
+      "category": "replication",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.88244504,
+      "lexicalRank": 1,
+      "lexicalScore": 17.7142,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.88244504,
+          "lexicalRank": 1,
+          "lexicalScore": 17.7142,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Versioning & Vector Clocks"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.031754,
+          "semanticRank": 2,
+          "semanticScore": 0.7405219,
+          "lexicalRank": 4,
+          "lexicalScore": 1.8336,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.031281,
+          "semanticRank": 6,
+          "semanticScore": 0.69375384,
+          "lexicalRank": 2,
+          "lexicalScore": 3.6042,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-11",
+      "query": "Why does Dynamo surface sibling vector clock conflicts to the client application instead of resolving them silently?",
+      "category": "replication",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.82900035,
+      "lexicalRank": 1,
+      "lexicalScore": 17.1946,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.82900035,
+          "lexicalRank": 1,
+          "lexicalScore": 17.1946,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Versioning & Vector Clocks"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.71037936,
+          "lexicalRank": 2,
+          "lexicalScore": 3.0684,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.031514,
+          "semanticRank": 2,
+          "semanticScore": 0.7298023,
+          "lexicalRank": 5,
+          "lexicalScore": 1.8336,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-12",
+      "query": "How does Dynamo sacrifice ACID consistency under network partitions to guarantee always-writable shopping carts?",
+      "category": "replication",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-system-core-architecture-92bca666"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8190673,
+      "lexicalRank": 1,
+      "lexicalScore": 18.7176,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-system-core-architecture-92bca666",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8190673,
+          "lexicalRank": 1,
+          "lexicalScore": 18.7176,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "System Core Architecture"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.75686693,
+          "lexicalRank": 2,
+          "lexicalScore": 5.3089,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.031498,
+          "semanticRank": 4,
+          "semanticScore": 0.7530984,
+          "lexicalRank": 3,
+          "lexicalScore": 3.6474,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-13",
+      "query": "How does Raft decompose the consensus problem into independent subproblems?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8332826,
+      "lexicalRank": 1,
+      "lexicalScore": 9.2542,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8332826,
+          "lexicalRank": 1,
+          "lexicalScore": 9.2542,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Consensus Decomposition & The Raft Model"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.031754,
+          "semanticRank": 4,
+          "semanticScore": 0.69796836,
+          "lexicalRank": 2,
+          "lexicalScore": 3.621,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.031498,
+          "semanticRank": 3,
+          "semanticScore": 0.7125076,
+          "lexicalRank": 4,
+          "lexicalScore": 3.4467,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-14",
+      "query": "How many server failures can a Raft cluster of N nodes tolerate while remaining available?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7695112,
+      "lexicalRank": 1,
+      "lexicalScore": 12.3309,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7695112,
+          "lexicalRank": 1,
+          "lexicalScore": 12.3309,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Consensus Decomposition & The Raft Model"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.032002,
+          "semanticRank": 2,
+          "semanticScore": 0.7139766,
+          "lexicalRank": 3,
+          "lexicalScore": 4.9292,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.7132946,
+          "lexicalRank": 2,
+          "lexicalScore": 4.9296,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-15",
+      "query": "What are the three mutually exclusive server roles and transitions in Raft?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8356881,
+      "lexicalRank": 1,
+      "lexicalScore": 17.3158,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8356881,
+          "lexicalRank": 1,
+          "lexicalScore": 17.3158,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.76063526,
+          "lexicalRank": 2,
+          "lexicalScore": 4.2471,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Consensus Decomposition & The Raft Model"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+          "rrfScore": 0.031498,
+          "semanticRank": 4,
+          "semanticScore": 0.68904483,
+          "lexicalRank": 3,
+          "lexicalScore": 3.6968,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Leader Election Mechanics"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-16",
+      "query": "How do randomized election timeouts in Raft prevent split-vote scenarios?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.91164005,
+      "lexicalRank": 1,
+      "lexicalScore": 15.5437,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.91164005,
+          "lexicalRank": 1,
+          "lexicalScore": 15.5437,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Leader Election Mechanics"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.031754,
+          "semanticRank": 2,
+          "semanticScore": 0.7843932,
+          "lexicalRank": 4,
+          "lexicalScore": 2.9772,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.031746,
+          "semanticRank": 3,
+          "semanticScore": 0.75028205,
+          "lexicalRank": 3,
+          "lexicalScore": 3.9378,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-17",
+      "query": "What causes a follower in Raft to increment its term and transition into candidate state?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+        "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6"
+      ],
+      "semanticRank": 2,
+      "semanticScore": 0.7647421,
+      "lexicalRank": 1,
+      "lexicalScore": 9.9293,
+      "hybridRank": 1,
+      "hybridScore": 0.032522,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 0.5,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "improved",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.032522,
+          "semanticRank": 2,
+          "semanticScore": 0.7647421,
+          "lexicalRank": 1,
+          "lexicalScore": 9.9293,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.032266,
+          "semanticRank": 1,
+          "semanticScore": 0.792599,
+          "lexicalRank": 3,
+          "lexicalScore": 6.3304,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.7480543,
+          "lexicalRank": 2,
+          "lexicalScore": 9.4228,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Leader Election Mechanics"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-18",
+      "query": "How does Raft enforce the Election Safety Invariant when voters evaluate RequestVote RPCs?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.88401675,
+      "lexicalRank": 1,
+      "lexicalScore": 10.5263,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.88401675,
+          "lexicalRank": 1,
+          "lexicalScore": 10.5263,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.78051955,
+          "lexicalRank": 2,
+          "lexicalScore": 7.5989,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Leader Election Mechanics"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.031746,
+          "semanticRank": 3,
+          "semanticScore": 0.7547718,
+          "lexicalRank": 3,
+          "lexicalScore": 7.4675,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-19",
+      "query": "When does a Raft leader consider a proposed log command committed to apply to state machines?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8160276,
+      "lexicalRank": 1,
+      "lexicalScore": 12.0166,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8160276,
+          "lexicalRank": 1,
+          "lexicalScore": 12.0166,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.75499624,
+          "lexicalRank": 2,
+          "lexicalScore": 6.1596,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f",
+          "rrfScore": 0.031746,
+          "semanticRank": 3,
+          "semanticScore": 0.7263573,
+          "lexicalRank": 3,
+          "lexicalScore": 6.0852,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Consensus Decomposition & The Raft Model"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-20",
+      "query": "What is the architectural trade-off between B-Trees and LSM-Trees regarding write amplification and read latency?",
+      "category": "storage",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8787434,
+      "lexicalRank": 1,
+      "lexicalScore": 18.1016,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8787434,
+          "lexicalRank": 1,
+          "lexicalScore": 18.1016,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031514,
+          "semanticRank": 2,
+          "semanticScore": 0.7061296,
+          "lexicalRank": 5,
+          "lexicalScore": 2.258,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+          "rrfScore": 0.03125,
+          "semanticRank": 4,
+          "semanticScore": 0.6833919,
+          "lexicalRank": 4,
+          "lexicalScore": 2.4324,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Consumer Groups & Offset Management"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-21",
+      "query": "Why do traditional B-Trees suffer from write amplification under random write workloads?",
+      "category": "storage",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.84971166,
+      "lexicalRank": 1,
+      "lexicalScore": 18.5957,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.84971166,
+          "lexicalRank": 1,
+          "lexicalScore": 18.5957,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031754,
+          "semanticRank": 2,
+          "semanticScore": 0.69485486,
+          "lexicalRank": 4,
+          "lexicalScore": 2.4424,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.031514,
+          "semanticRank": 5,
+          "semanticScore": 0.65645874,
+          "lexicalRank": 2,
+          "lexicalScore": 3.6172,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-22",
+      "query": "How do Memtables and immutable SSTables optimize write throughput in LSM-Trees?",
+      "category": "storage",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.88234127,
+      "lexicalRank": 1,
+      "lexicalScore": 11.4466,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.88234127,
+          "lexicalRank": 1,
+          "lexicalScore": 11.4466,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.031746,
+          "semanticRank": 3,
+          "semanticScore": 0.69148827,
+          "lexicalRank": 3,
+          "lexicalScore": 1.8086,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031281,
+          "semanticRank": 2,
+          "semanticScore": 0.7293233,
+          "lexicalRank": 6,
+          "lexicalScore": 1.2212,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-23",
+      "query": "Why do LSM storage engines apply Bloom filters to SSTables?",
+      "category": "storage",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.80691457,
+      "lexicalRank": 1,
+      "lexicalScore": 11.9983,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.80691457,
+          "lexicalRank": 1,
+          "lexicalScore": 11.9983,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.031514,
+          "semanticRank": 2,
+          "semanticScore": 0.68224925,
+          "lexicalRank": 5,
+          "lexicalScore": 1.0606,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-system-core-architecture-92bca666",
+          "rrfScore": 0.030835,
+          "semanticRank": 8,
+          "semanticScore": 0.63087565,
+          "lexicalRank": 2,
+          "lexicalScore": 1.3134,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "System Core Architecture"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-24",
+      "query": "How do background compaction processes in LSM-Trees discard tombstones and superseded keys?",
+      "category": "storage",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.79588807,
+      "lexicalRank": 1,
+      "lexicalScore": 13.4043,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.79588807,
+          "lexicalRank": 1,
+          "lexicalScore": 13.4043,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.031514,
+          "semanticRank": 5,
+          "semanticScore": 0.651539,
+          "lexicalRank": 2,
+          "lexicalScore": 1.5346,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.031498,
+          "semanticRank": 4,
+          "semanticScore": 0.65739554,
+          "lexicalRank": 3,
+          "lexicalScore": 1.4854,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-25",
+      "query": "How does an append-only commit log differ from traditional message brokers that delete consumed messages?",
+      "category": "messaging",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7418147,
+      "lexicalRank": 1,
+      "lexicalScore": 17.6227,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7418147,
+          "lexicalRank": 1,
+          "lexicalScore": 17.6227,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031754,
+          "semanticRank": 2,
+          "semanticScore": 0.7165787,
+          "lexicalRank": 4,
+          "lexicalScore": 1.9353,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.031514,
+          "semanticRank": 5,
+          "semanticScore": 0.674492,
+          "lexicalRank": 2,
+          "lexicalScore": 7.7168,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-26",
+      "query": "How do consumer groups track progress independently using sequential offsets?",
+      "category": "messaging",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7973186,
+      "lexicalRank": 1,
+      "lexicalScore": 15.9959,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7973186,
+          "lexicalRank": 1,
+          "lexicalScore": 15.9959,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Consumer Groups & Offset Management"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032002,
+          "semanticRank": 2,
+          "semanticScore": 0.74867094,
+          "lexicalRank": 3,
+          "lexicalScore": 2.1294,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.03125,
+          "semanticRank": 4,
+          "semanticScore": 0.6767362,
+          "lexicalRank": 4,
+          "lexicalScore": 1.4521,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-27",
+      "query": "Why is offset rewindability valuable for event reprocessing and analytics models?",
+      "category": "messaging",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8053619,
+      "lexicalRank": 1,
+      "lexicalScore": 10.2541,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8053619,
+          "lexicalRank": 1,
+          "lexicalScore": 10.2541,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Consumer Groups & Offset Management"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.70096546,
+          "lexicalRank": 2,
+          "lexicalScore": 2.957,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.031258,
+          "semanticRank": 5,
+          "semanticScore": 0.6786633,
+          "lexicalRank": 3,
+          "lexicalScore": 1.8783,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-28",
+      "query": "How does Kafka guarantee message ordering within a single partition while scaling horizontally?",
+      "category": "messaging",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.85539794,
+      "lexicalRank": 1,
+      "lexicalScore": 17.6631,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.85539794,
+          "lexicalRank": 1,
+          "lexicalScore": 17.6631,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.71461165,
+          "lexicalRank": 2,
+          "lexicalScore": 4.5015,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031514,
+          "semanticRank": 2,
+          "semanticScore": 0.74953985,
+          "lexicalRank": 5,
+          "lexicalScore": 2.1682,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-29",
+      "query": "What role do monotonic integer offsets play in Kafka partition indexing?",
+      "category": "messaging",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.84835315,
+      "lexicalRank": 1,
+      "lexicalScore": 10.5372,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.84835315,
+          "lexicalRank": 1,
+          "lexicalScore": 10.5372,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.7440338,
+          "lexicalRank": 2,
+          "lexicalScore": 4.4802,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Consumer Groups & Offset Management"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.03101,
+          "semanticRank": 5,
+          "semanticScore": 0.6942433,
+          "lexicalRank": 4,
+          "lexicalScore": 2.3556,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-30",
+      "query": "Why does Kafka avoid maintaining in-memory cache structures in JVM heap memory?",
+      "category": "caching_networking",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8287267,
+      "lexicalRank": 1,
+      "lexicalScore": 13.4224,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8287267,
+          "lexicalRank": 1,
+          "lexicalScore": 13.4224,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.74190855,
+          "lexicalRank": 2,
+          "lexicalScore": 7.2192,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+          "rrfScore": 0.031498,
+          "semanticRank": 3,
+          "semanticScore": 0.73787445,
+          "lexicalRank": 4,
+          "lexicalScore": 2.0774,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Consumer Groups & Offset Management"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-31",
+      "query": "How does the sendfile system call enable zero-copy network transfer from OS pagecache in Kafka?",
+      "category": "caching_networking",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8701965,
+      "lexicalRank": 1,
+      "lexicalScore": 22.2184,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8701965,
+          "lexicalRank": 1,
+          "lexicalScore": 22.2184,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.031498,
+          "semanticRank": 3,
+          "semanticScore": 0.66422427,
+          "lexicalRank": 4,
+          "lexicalScore": 2.3556,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.031281,
+          "semanticRank": 2,
+          "semanticScore": 0.6762555,
+          "lexicalRank": 6,
+          "lexicalScore": 2.0565,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-32",
+      "query": "What are the CPU and payload serialization trade-offs between REST JSON and binary Protocol Buffers?",
+      "category": "caching_networking",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.84081525,
+      "lexicalRank": 1,
+      "lexicalScore": 22.0091,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.84081525,
+          "lexicalRank": 1,
+          "lexicalScore": 22.0091,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "RPC vs. REST Protocols"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.031514,
+          "semanticRank": 5,
+          "semanticScore": 0.6495336,
+          "lexicalRank": 2,
+          "lexicalScore": 0,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.030777,
+          "semanticRank": 6,
+          "semanticScore": 0.63826436,
+          "lexicalRank": 4,
+          "lexicalScore": 0,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-33",
+      "query": "Why does CQRS separate mutating command models from read query models?",
+      "category": "architecture_patterns",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.8279578,
+      "lexicalRank": 1,
+      "lexicalScore": 12.6946,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.8279578,
+          "lexicalRank": 1,
+          "lexicalScore": 12.6946,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "CQRS & Event Sourcing Patterns"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.031281,
+          "semanticRank": 2,
+          "semanticScore": 0.66467184,
+          "lexicalRank": 6,
+          "lexicalScore": 0.9361,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.031258,
+          "semanticRank": 3,
+          "semanticScore": 0.64969456,
+          "lexicalRank": 5,
+          "lexicalScore": 1.5355,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-34",
+      "query": "How are asynchronous read projections rebuilt using stream processors in Event Sourcing?",
+      "category": "architecture_patterns",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476"
+      ],
+      "semanticRank": 2,
+      "semanticScore": 0.69663876,
+      "lexicalRank": 1,
+      "lexicalScore": 17.1307,
+      "hybridRank": 1,
+      "hybridScore": 0.032522,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 0.5,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "improved",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+          "rrfScore": 0.032522,
+          "semanticRank": 2,
+          "semanticScore": 0.69663876,
+          "lexicalRank": 1,
+          "lexicalScore": 17.1307,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "CQRS & Event Sourcing Patterns"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--consumer-groups-offset-managem-6c11e856",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.6954066,
+          "lexicalRank": 2,
+          "lexicalScore": 2.6576,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Consumer Groups & Offset Management"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031498,
+          "semanticRank": 4,
+          "semanticScore": 0.6907892,
+          "lexicalRank": 3,
+          "lexicalScore": 2.0736,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-35",
+      "query": "Combining Event Sourcing with an append-only distributed commit log for event-driven architectures",
+      "category": "architecture_patterns",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+        "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7380278,
+      "lexicalRank": 1,
+      "lexicalScore": 8.99,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7380278,
+          "lexicalRank": 1,
+          "lexicalScore": 8.99,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-ddia-kleppmann-2017-cqrs-event-sourcing-patterns-747d2476",
+          "rrfScore": 0.032002,
+          "semanticRank": 3,
+          "semanticScore": 0.68187296,
+          "lexicalRank": 2,
+          "lexicalScore": 5.6009,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "CQRS & Event Sourcing Patterns"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.031281,
+          "semanticRank": 2,
+          "semanticScore": 0.6885271,
+          "lexicalRank": 6,
+          "lexicalScore": 1.7712,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-36",
+      "query": "How does the Paxos Synod algorithm assign proposal ballot numbers to avoid livelock?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.031545,
+          "semanticRank": 1,
+          "semanticScore": 0.7584164,
+          "lexicalRank": 6,
+          "lexicalScore": 1.7393,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+          "rrfScore": 0.031514,
+          "semanticRank": 2,
+          "semanticScore": 0.7239968,
+          "lexicalRank": 5,
+          "lexicalScore": 1.8086,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Leader Election Mechanics"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.031498,
+          "semanticRank": 3,
+          "semanticScore": 0.6945293,
+          "lexicalRank": 4,
+          "lexicalScore": 1.8391,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-37",
+      "query": "How does Twitter Snowflake generate 64-bit k-sorted unique IDs using machine IDs and sequence numbers?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.031498,
+          "semanticRank": 3,
+          "semanticScore": 0.6629725,
+          "lexicalRank": 4,
+          "lexicalScore": 1.8613,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.031281,
+          "semanticRank": 2,
+          "semanticScore": 0.67970324,
+          "lexicalRank": 6,
+          "lexicalScore": 0,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e",
+          "rrfScore": 0.031054,
+          "semanticRank": 7,
+          "semanticScore": 0.62841463,
+          "lexicalRank": 2,
+          "lexicalScore": 2.2306,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "RPC vs. REST Protocols"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-38",
+      "query": "How does Redis Cluster migrate hash slots across master nodes during live resharding?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.032522,
+          "semanticRank": 1,
+          "semanticScore": 0.7102297,
+          "lexicalRank": 2,
+          "lexicalScore": 3.443,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032002,
+          "semanticRank": 2,
+          "semanticScore": 0.702984,
+          "lexicalRank": 3,
+          "lexicalScore": 3.308,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.030777,
+          "semanticRank": 4,
+          "semanticScore": 0.65983915,
+          "lexicalRank": 6,
+          "lexicalScore": 1.8975,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-39",
+      "query": "What is the difference between Two-Phase Locking (2PL) and Two-Phase Commit (2PC) in distributed transactions?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.030835,
+          "semanticRank": 2,
+          "semanticScore": 0.6806977,
+          "lexicalRank": 8,
+          "lexicalScore": 0.9361,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.030536,
+          "semanticRank": 6,
+          "semanticScore": 0.6556523,
+          "lexicalRank": 5,
+          "lexicalScore": 1.0777,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.030415,
+          "semanticRank": 10,
+          "semanticScore": 0.6397474,
+          "lexicalRank": 2,
+          "lexicalScore": 2.1983,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-40",
+      "query": "How does Apollo Federation stitch GraphQL schemas across distributed subgraphs with @key directives?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.032522,
+          "semanticRank": 2,
+          "semanticScore": 0.6814676,
+          "lexicalRank": 1,
+          "lexicalScore": 3.1593,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.031746,
+          "semanticRank": 3,
+          "semanticScore": 0.67497396,
+          "lexicalRank": 3,
+          "lexicalScore": 1.5567,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e",
+          "rrfScore": 0.030282,
+          "semanticRank": 1,
+          "semanticScore": 0.6926665,
+          "lexicalRank": 12,
+          "lexicalScore": 0,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "RPC vs. REST Protocols"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-p01",
+      "query": "How does distributed ring placement route keys without shuffling the entire dataset when nodes join or leave?",
+      "category": "partitioning",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7969242,
+      "lexicalRank": 1,
+      "lexicalScore": 13.3867,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7969242,
+          "lexicalRank": 1,
+          "lexicalScore": 13.3867,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.031514,
+          "semanticRank": 2,
+          "semanticScore": 0.74754965,
+          "lexicalRank": 5,
+          "lexicalScore": 3.0398,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-replication-quorum-consensus-66745b7a",
+          "rrfScore": 0.031498,
+          "semanticRank": 3,
+          "semanticScore": 0.7178565,
+          "lexicalRank": 4,
+          "lexicalScore": 3.2067,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Replication & Quorum Consensus"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-p02",
+      "query": "What distinct operational states can a cluster participant cycle between during consensus leadership shifts?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7245516,
+      "lexicalRank": 5,
+      "lexicalScore": 1.7818,
+      "hybridRank": 2,
+      "hybridScore": 0.031778,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 0.2,
+      "hybridRr": 0.5,
+      "hybridMovement": "regressed",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f",
+          "rrfScore": 0.032018,
+          "semanticRank": 4,
+          "semanticScore": 0.7100708,
+          "lexicalRank": 1,
+          "lexicalScore": 5.0945,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Consensus Decomposition & The Raft Model"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.031778,
+          "semanticRank": 1,
+          "semanticScore": 0.7245516,
+          "lexicalRank": 5,
+          "lexicalScore": 1.7818,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+          "rrfScore": 0.031281,
+          "semanticRank": 6,
+          "semanticScore": 0.70084167,
+          "lexicalRank": 2,
+          "lexicalScore": 3.6474,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Leader Election Mechanics"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-p03",
+      "query": "How do replica nodes verify that a prospective leader possesses all committed historical entries before granting approval?",
+      "category": "consensus",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.7722469,
+      "lexicalRank": 1,
+      "lexicalScore": 7.9836,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7722469,
+          "lexicalRank": 1,
+          "lexicalScore": 7.9836,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.7157693,
+          "lexicalRank": 2,
+          "lexicalScore": 4.2121,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.031746,
+          "semanticRank": 3,
+          "semanticScore": 0.7027261,
+          "lexicalRank": 3,
+          "lexicalScore": 3.7737,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-p04",
+      "query": "Why do in-place page update storage engines suffer under heavy write traffic compared to append-only structures?",
+      "category": "storage",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.81006163,
+      "lexicalRank": 1,
+      "lexicalScore": 12.9729,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.81006163,
+          "lexicalRank": 1,
+          "lexicalScore": 12.9729,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031054,
+          "semanticRank": 2,
+          "semanticScore": 0.74243253,
+          "lexicalRank": 7,
+          "lexicalScore": 1.2212,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.030622,
+          "semanticRank": 9,
+          "semanticScore": 0.6359522,
+          "lexicalRank": 2,
+          "lexicalScore": 5.4354,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-p05",
+      "query": "How can an operating system stream disk blocks directly to network sockets without crossing into user-space memory buffers?",
+      "category": "caching_networking",
+      "isUnanswerable": false,
+      "expectedChunkIds": [
+        "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca"
+      ],
+      "semanticRank": 1,
+      "semanticScore": 0.72152203,
+      "lexicalRank": 1,
+      "lexicalScore": 18.1805,
+      "hybridRank": 1,
+      "hybridScore": 0.032787,
+      "semanticHitAt3": true,
+      "lexicalHitAt3": true,
+      "hybridHitAt3": true,
+      "semanticRr": 1,
+      "lexicalRr": 1,
+      "hybridRr": 1,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.72152203,
+          "lexicalRank": 1,
+          "lexicalScore": 18.1805,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.6751179,
+          "lexicalRank": 2,
+          "lexicalScore": 4.2562,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-ddia-kleppmann-2017-rpc-vs-rest-protocols-3581f50e",
+          "rrfScore": 0.031025,
+          "semanticRank": 3,
+          "semanticScore": 0.6393167,
+          "lexicalRank": 6,
+          "lexicalScore": 2.2306,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "RPC vs. REST Protocols"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-d01",
+      "query": "How does Google Spanner utilize atomic TrueTime hardware clocks to enforce external consistency in multi-region transactions?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-versioning-vector-clocks-6f4e6293",
+          "rrfScore": 0.032522,
+          "semanticRank": 2,
+          "semanticScore": 0.69756305,
+          "lexicalRank": 1,
+          "lexicalScore": 4.0739,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Versioning & Vector Clocks"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.031754,
+          "semanticRank": 4,
+          "semanticScore": 0.6945774,
+          "lexicalRank": 2,
+          "lexicalScore": 2.2817,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.031319,
+          "semanticRank": 1,
+          "semanticScore": 0.7105394,
+          "lexicalRank": 7,
+          "lexicalScore": 0,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-d02",
+      "query": "How does the Cassandra cluster gossip system calculate phi accrual failure detector thresholds under fluctuating network latencies?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.75833124,
+          "lexicalRank": 1,
+          "lexicalScore": 5.8874,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-leader-election-mechanics-66bf9a1d",
+          "rrfScore": 0.03101,
+          "semanticRank": 4,
+          "semanticScore": 0.7037493,
+          "lexicalRank": 5,
+          "lexicalScore": 1.8881,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Leader Election Mechanics"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466",
+          "rrfScore": 0.030835,
+          "semanticRank": 2,
+          "semanticScore": 0.7222784,
+          "lexicalRank": 8,
+          "lexicalScore": 0.9036,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Partitioning & Consistent Hashing"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-d03",
+      "query": "How does Raft execute two-phase joint consensus configuration changes when adding or removing multiple servers simultaneously?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-raft-consensus-2014-consensus-decomposition-the-raf-cff4822f",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7702869,
+          "lexicalRank": 1,
+          "lexicalScore": 6.8062,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Consensus Decomposition & The Raft Model"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-raft-consensus-2014-state-transitions-server-roles-29e96af6",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.7384704,
+          "lexicalRank": 2,
+          "lexicalScore": 3.621,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "State Transitions & Server Roles"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-raft-consensus-2014-log-replication-safety-invarian-e651e9ae",
+          "rrfScore": 0.031498,
+          "semanticRank": 3,
+          "semanticScore": 0.719659,
+          "lexicalRank": 4,
+          "lexicalScore": 3.4467,
+          "documentId": "doc-raft-consensus-2014",
+          "sourceId": "src-raft-consensus-2014",
+          "sectionTitle": "Log Replication & Safety Invariants"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-d04",
+      "query": "How does Kafka implement transactional message delivery and idempotent producers using a two-phase commit coordinator?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-apache-kafka-design--distributed-commit-log-event-s-d4c6092c",
+          "rrfScore": 0.032522,
+          "semanticRank": 2,
+          "semanticScore": 0.74877167,
+          "lexicalRank": 1,
+          "lexicalScore": 8.5257,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Distributed Commit Log & Event Streaming Architecture"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--log-partitioning-parallelism-5d788d7d",
+          "rrfScore": 0.032522,
+          "semanticRank": 1,
+          "semanticScore": 0.7644047,
+          "lexicalRank": 2,
+          "lexicalScore": 7.9794,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Log Partitioning & Parallelism"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.031746,
+          "semanticRank": 3,
+          "semanticScore": 0.73290294,
+          "lexicalRank": 3,
+          "lexicalScore": 3.205,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        }
+      ]
+    },
+    {
+      "queryId": "eval-d05",
+      "query": "How does PostgreSQL manage WAL checkpointing and buffer cache dirty page flushing to bound crash recovery replay duration?",
+      "category": "unanswerable",
+      "isUnanswerable": true,
+      "expectedChunkIds": [],
+      "semanticRank": null,
+      "semanticScore": null,
+      "lexicalRank": null,
+      "lexicalScore": null,
+      "hybridRank": null,
+      "hybridScore": null,
+      "semanticHitAt3": false,
+      "lexicalHitAt3": false,
+      "hybridHitAt3": false,
+      "semanticRr": 0,
+      "lexicalRr": 0,
+      "hybridRr": 0,
+      "hybridMovement": "unchanged",
+      "topHybridCandidates": [
+        {
+          "rank": 1,
+          "chunkId": "chk-ddia-kleppmann-2017-storage-engines-b-trees-vs-lsm--bcdacfa3",
+          "rrfScore": 0.032787,
+          "semanticRank": 1,
+          "semanticScore": 0.7276672,
+          "lexicalRank": 1,
+          "lexicalScore": 4.0279,
+          "documentId": "doc-ddia-kleppmann-2017",
+          "sourceId": "src-ddia-kleppmann-2017",
+          "sectionTitle": "Storage Engines: B-Trees vs. LSM-Trees"
+        },
+        {
+          "rank": 2,
+          "chunkId": "chk-apache-kafka-design--zero-copy-network-transfer-pag-726572ca",
+          "rrfScore": 0.032258,
+          "semanticRank": 2,
+          "semanticScore": 0.6707574,
+          "lexicalRank": 2,
+          "lexicalScore": 2.2306,
+          "documentId": "doc-apache-kafka-design-docs",
+          "sourceId": "src-apache-kafka-design-docs",
+          "sectionTitle": "Zero-Copy Network Transfer & Pagecache Utilization"
+        },
+        {
+          "rank": 3,
+          "chunkId": "chk-amazon-dynamo-2007-sloppy-quorums-hinted-handoff-26af30d1",
+          "rrfScore": 0.031258,
+          "semanticRank": 3,
+          "semanticScore": 0.65979886,
+          "lexicalRank": 5,
+          "lexicalScore": 0,
+          "documentId": "doc-amazon-dynamo-2007",
+          "sourceId": "src-amazon-dynamo-2007",
+          "sectionTitle": "Sloppy Quorums & Hinted Handoff"
+        }
+      ]
+    }
+  ]
+}
