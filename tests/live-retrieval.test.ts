@@ -194,3 +194,47 @@ test('runLiveRetrievalEvaluation preserves raw candidates and computes accurate 
   assert.ok(sweepAt85)
   assert.equal(sweepAt85.falsePositivesCount, 1) // candidate score is 0.85
 })
+
+test('deriveQueryScope safely extracts sources and falls back on generic queries', async () => {
+  const { deriveQueryScope, runScopingComparison } = await import('../evaluation/scoping.ts')
+
+  // Explicit keyword matches
+  assert.deepEqual(deriveQueryScope('What is Dynamo consistent hashing?'), [
+    'src-amazon-dynamo-2007',
+  ])
+  assert.deepEqual(deriveQueryScope('How does Kafka handle zero-copy transfer?'), [
+    'src-apache-kafka-design-docs',
+  ])
+  assert.deepEqual(deriveQueryScope('How does Raft leader election work?'), [
+    'src-raft-ongaro-2014',
+  ])
+  assert.deepEqual(deriveQueryScope('Why choose B-trees over LSM-trees in DDIA?'), [
+    'src-ddia-kleppmann-2017',
+  ])
+
+  // Multi-source detection
+  const multi = deriveQueryScope(
+    'Comparing consistent hashing ring vs monotonic partitioned commit logs'
+  )
+  assert.ok(multi)
+  assert.ok(multi.includes('src-amazon-dynamo-2007'))
+  assert.ok(multi.includes('src-apache-kafka-design-docs'))
+
+  // Safe fallback to unscoped (returns null) on abstract or out-of-domain queries
+  assert.equal(deriveQueryScope('What distinct operational states exist?'), null)
+  assert.equal(deriveQueryScope('How does Paxos Synod assign ballot numbers?'), null)
+
+  // Full 50-query scoping comparison verification
+  const scopingReport = runScopingComparison()
+  assert.equal(scopingReport.totalQueries, 50)
+  assert.equal(scopingReport.baseline.hitRateAt3, 1.0)
+  assert.equal(scopingReport.baseline.mrr, 0.9625)
+
+  // Query-derived scoping causes 7 false negatives on answerable queries
+  assert.equal(scopingReport.queryDerived.fallbackCount, 16)
+  assert.equal(scopingReport.queryDerived.fallbackRate, 0.32)
+  assert.equal(scopingReport.queryDerived.falseNegativesCount, 7)
+  assert.equal(scopingReport.queryDerived.hitRateAt3, 0.825)
+  assert.equal(scopingReport.queryDerived.mrr, 0.8125)
+})
+
