@@ -12,6 +12,7 @@
     "lint": "oxlint",
     "ingest": "node --experimental-strip-types ingestion/cli.ts",
     "eval:baseline": "node --experimental-strip-types evaluation/cli.ts",
+    "eval:live": "node --experimental-strip-types evaluation/live-cli.ts",
     "test": "node --experimental-strip-types --test tests/**/*.test.ts",
     "deploy": "opennextjs-cloudflare deploy"
   },
