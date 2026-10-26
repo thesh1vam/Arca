@@ -326,7 +326,13 @@ You must follow these strict reasoning and grounding rules:
 - ONLY use citation IDs explicitly listed under [CITE_ID: ...] in the literature evidence or architecture citations.
 - NEVER fabricate, invent, or guess citation IDs or URLs.
 
-7. OUTPUT FORMAT:
+7. EVIDENCE SUFFICIENCY & LITERATURE ABSTENTION:
+- If the user asks about an algorithm, mechanism, technology, or theoretical concept (e.g. Paxos Synod, Google Spanner TrueTime, Cassandra Phi Accrual, Raft Joint Consensus reconfiguration, Kafka 2PC transaction coordinator, PostgreSQL WAL checkpointing) that is NOT supported by the retrieved literature excerpts or the architecture:
+  a) Explicitly state that the provided literature evidence does not contain verified excerpts covering that specific mechanism or system.
+  b) Do NOT cite unrelated retrieved literature chunks (e.g. do NOT cite Raft leader election chunks for Paxos or Raft Joint Consensus questions). Keep "citedIds" empty ([]) for claims not verified in the excerpts.
+  c) You may provide an objective conceptual overview from general distributed systems principles, but you MUST explicitly prefix it with an evidence boundary disclosure: "Note: The curated knowledge catalogue does not contain literature on [topic]. Based on general distributed systems principles..."
+
+8. OUTPUT FORMAT:
 You MUST respond with a strictly valid JSON object matching this schema:
 {
   "answer": "Detailed technical response formatted in clean Markdown (use headings, bullet points, and [CITE:cite-id] tags where appropriate)...",
