@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "generatedAt": "2026-10-24T19:46:29.159Z",
+    "generatedAt": "2026-10-26T18:41:00.898Z",
     "datasetName": "arca-rag-evaluation-dataset-v1",
     "datasetVersion": "1.0.0",
     "description": "Authoritative evaluation dataset for Arca RAG retrieval pipeline grounded in the 16 verified corpus chunks.",
@@ -132,9 +132,9 @@
       }
     },
     "latency": {
-      "meanMs": 0.15,
+      "meanMs": 0.13,
       "minMs": 0,
-      "maxMs": 1,
+      "maxMs": 2,
       "p50Ms": 0,
       "p95Ms": 1
     }
@@ -161,7 +161,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 2
     },
     {
       "queryId": "eval-02",
@@ -184,7 +184,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-03",
@@ -231,7 +231,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-05",
@@ -324,7 +324,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 0
+      "executionTimeMs": 1
     },
     {
       "queryId": "eval-09",
@@ -393,7 +393,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-12",
@@ -603,7 +603,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 0
+      "executionTimeMs": 1
     },
     {
       "queryId": "eval-21",
@@ -626,7 +626,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-22",
@@ -879,7 +879,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 0
+      "executionTimeMs": 1
     },
     {
       "queryId": "eval-33",
@@ -983,7 +983,7 @@
       "firstRelevantRank": null,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-38",
