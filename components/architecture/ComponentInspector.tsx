@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import type { ApiResponse } from '@/contracts/error'
+import { parseApiResponse, isAbortError, getSafeErrorMessage } from '@/utils/api-client'
 import type {
   ComponentExplanationFocus,
   ExplainComponentResponse,
@@ -139,7 +139,10 @@ export function ComponentInspector({
         }),
       })
 
-      const data = (await res.json()) as ApiResponse<ExplainComponentResponse>
+      const data = await parseApiResponse<ExplainComponentResponse>(
+        res,
+        'Failed to retrieve component explanation.'
+      )
 
       // Discard late response if aborted or component selection changed
       if (controller.signal.aborted || component.id !== targetComponentId) {
@@ -158,12 +161,12 @@ export function ComponentInspector({
       if (
         controller.signal.aborted ||
         component.id !== targetComponentId ||
-        (err instanceof DOMException && err.name === 'AbortError')
+        isAbortError(err)
       ) {
         return
       }
       setErrorMessage(
-        err instanceof Error ? err.message : 'Network error during component explanation.'
+        getSafeErrorMessage(err, 'Network error during component explanation.')
       )
     } finally {
       if (!controller.signal.aborted && component.id === targetComponentId) {

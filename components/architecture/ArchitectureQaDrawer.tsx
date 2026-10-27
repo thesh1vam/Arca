@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ApiResponse } from '@/contracts/error'
+import { parseApiResponse, isAbortError, getSafeErrorMessage } from '@/utils/api-client'
 import type { QaRequest, QaResponse } from '@/contracts/qa'
 import type { Architecture } from '@/domain/architecture'
 import type { Citation } from '@/domain/citation'
@@ -185,7 +185,10 @@ export function ArchitectureQaDrawer({
         body: JSON.stringify(payload),
       })
 
-      const data = (await res.json()) as ApiResponse<QaResponse>
+      const data = await parseApiResponse<QaResponse>(
+        res,
+        'Failed to generate architecture-aware answer.'
+      )
 
       if (
         controller.signal.aborted ||
@@ -226,12 +229,11 @@ export function ArchitectureQaDrawer({
         controller.signal.aborted ||
         abortControllerRef.current !== controller ||
         currentArchitectureIdRef.current !== payload.architecture.id ||
-        (err instanceof DOMException && err.name === 'AbortError')
+        isAbortError(err)
       ) {
         return
       }
-      const msg =
-        err instanceof Error ? err.message : 'Network failure during architecture Q&A.'
+      const msg = getSafeErrorMessage(err, 'Network failure during architecture Q&A.')
       setErrorMessage(msg)
       setQaRequest(createErrorRequest(msg, startedAt))
     } finally {
