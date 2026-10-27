@@ -559,6 +559,224 @@ test('POST /api/qa returns 404 RESOURCE_NOT_FOUND when selectedComponentId does 
   assert.ok(json.error?.message.includes('non-existent-comp'))
 })
 
+test('POST /api/qa: declared Content-Length above 100 KB returns HTTP 413', async () => {
+  const arch = createSampleArchitecture()
+  const oversizedHeaderReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '105000',
+    },
+    body: JSON.stringify({
+      question: 'Will this scale?',
+      architecture: arch,
+    }),
+  })
+  const oversizedHeaderRes = await POST(oversizedHeaderReq)
+  assert.equal(oversizedHeaderRes.status, 413)
+  assert.equal(oversizedHeaderRes.headers.get('cache-control'), 'no-store')
+  const headerData = (await oversizedHeaderRes.json()) as any
+  assert.equal(headerData.success, false)
+  assert.equal(headerData.error.code, 'INVALID_INPUT')
+  assert.equal(headerData.error.statusCode, 413)
+  assert.ok(headerData.error.message.includes('100000 bytes'))
+})
+
+test('POST /api/qa: unmeasured streamed body crossing 100 KB cancels reader and returns HTTP 413', async () => {
+  let cancelCalled = false
+  let cancelReason: unknown = null
+  const streamedOversized = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(25_000).fill(120))
+    },
+    cancel(reason) {
+      cancelCalled = true
+      cancelReason = reason
+    },
+  })
+
+  const streamedReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: streamedOversized,
+    duplex: 'half',
+  } as RequestInit)
+
+  const streamedRes = await POST(streamedReq)
+  assert.equal(streamedRes.status, 413)
+  assert.equal(cancelCalled, true, 'Stream reader must be cancelled upon crossing byte limit')
+  assert.ok(String(cancelReason).includes('maximum allowed size'))
+  const streamData = (await streamedRes.json()) as any
+  assert.equal(streamData.success, false)
+  assert.equal(streamData.error.code, 'INVALID_INPUT')
+  assert.equal(streamData.error.statusCode, 413)
+})
+
+test('POST /api/qa: multibyte UTF-8 input crossing byte limit returns HTTP 413', async () => {
+  const arch = createSampleArchitecture()
+  // 35,000 euro signs = 35,000 JS characters, but 105,000 UTF-8 bytes (> 100 KB)
+  const multibyteReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      question: '€'.repeat(35_000),
+      architecture: arch,
+    }),
+  })
+  const multibyteRes = await POST(multibyteReq)
+  assert.equal(multibyteRes.status, 413)
+  const multibyteData = (await multibyteRes.json()) as any
+  assert.equal(multibyteData.success, false)
+  assert.equal(multibyteData.error.code, 'INVALID_INPUT')
+  assert.equal(multibyteData.error.statusCode, 413)
+})
+
+test('POST /api/qa: valid request within size limit succeeds with HTTP 200', async () => {
+  const arch = createSampleArchitecture()
+  const engine = new ArchitectureQaEngine({
+    retriever: createTestRetriever(),
+    generationProvider: new MockGenerationProvider({
+      mockResponse: JSON.stringify({
+        answer: 'This architecture uses Postgres for ACID persistence.',
+        citations: [],
+      }),
+    }),
+  })
+  const validReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      question: 'How is data persisted?',
+      architecture: arch,
+    }),
+  })
+  const validRes = await handleQaRequest(validReq, engine)
+  assert.equal(validRes.status, 200)
+  const validData = (await validRes.json()) as any
+  assert.equal(validData.success, true)
+  assert.ok(validData.data.answer.includes('Postgres'))
+})
+
+test('POST /api/qa: inaccurate Content-Length under limit with oversized stream returns HTTP 413', async () => {
+  let inaccurateCancelCalled = false
+  const inaccurateStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(25_000).fill(120))
+    },
+    cancel() {
+      inaccurateCancelCalled = true
+    },
+  })
+  const inaccurateReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '5000',
+    },
+    body: inaccurateStream,
+    duplex: 'half',
+  } as RequestInit)
+  const inaccurateRes = await POST(inaccurateReq)
+  assert.equal(inaccurateRes.status, 413)
+  assert.equal(inaccurateCancelCalled, true, 'Stream must be cancelled even when declared Content-Length was low')
+  const inaccurateData = (await inaccurateRes.json()) as any
+  assert.equal(inaccurateData.error.code, 'INVALID_INPUT')
+  assert.equal(inaccurateData.error.statusCode, 413)
+})
+
+test('POST /api/qa: malformed, negative, or decimal Content-Length headers return HTTP 400', async () => {
+  const arch = createSampleArchitecture()
+  const malformedLengths = ['-50', 'invalid', '12.5', '100kb']
+  for (const badLength of malformedLengths) {
+    const badLengthReq = new Request('http://localhost/api/qa', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': badLength,
+      },
+      body: JSON.stringify({
+        question: 'Valid question?',
+        architecture: arch,
+      }),
+    })
+    const badLengthRes = await POST(badLengthReq)
+    assert.equal(badLengthRes.status, 400, `Expected 400 for Content-Length "${badLength}"`)
+    const badLengthData = (await badLengthRes.json()) as any
+    assert.equal(badLengthData.error.code, 'INVALID_INPUT')
+    assert.equal(badLengthData.error.statusCode, 400)
+    assert.ok(badLengthData.error.message.includes('Malformed Content-Length'))
+  }
+})
+
+test('POST /api/qa: stream failure before reaching size limit returns HTTP 400', async () => {
+  const failingStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(100).fill(120))
+      controller.error(new Error('Premature socket disconnect'))
+    },
+  })
+  const streamErrorReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: failingStream,
+    duplex: 'half',
+  } as RequestInit)
+  const streamErrorRes = await POST(streamErrorReq)
+  assert.equal(streamErrorRes.status, 400)
+  const streamErrorData = (await streamErrorRes.json()) as any
+  assert.equal(streamErrorData.error.code, 'INVALID_INPUT')
+  assert.equal(streamErrorData.error.statusCode, 400)
+  assert.ok(streamErrorData.error.message.includes('Failed to read request body stream'))
+})
+
+test('POST /api/qa: stream cancellation failure does not mask HTTP 413 response', async () => {
+  const streamWithThrowingCancel = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(25_000).fill(120))
+    },
+    cancel() {
+      throw new Error('Cancel failed unexpectedly in underlying runtime')
+    },
+  })
+  const req = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: streamWithThrowingCancel,
+    duplex: 'half',
+  } as RequestInit)
+  const res = await POST(req)
+  assert.equal(res.status, 413, 'Cancellation failure must NOT mask HTTP 413')
+  const data = (await res.json()) as any
+  assert.equal(data.error.code, 'INVALID_INPUT')
+  assert.equal(data.error.statusCode, 413)
+})
+
+test('POST /api/qa: oversized request never invokes downstream engine or retrieval', async () => {
+  const arch = createSampleArchitecture()
+  let engineInvoked = false
+  const engineSpy = {
+    async answer() {
+      engineInvoked = true
+      throw new Error('Downstream engine.answer must NOT be called on oversized requests')
+    },
+  } as unknown as ArchitectureQaEngine
+
+  const spyOversizedReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '150000',
+    },
+    body: JSON.stringify({
+      question: 'Will this scale?',
+      architecture: arch,
+    }),
+  })
+  const spyOversizedRes = await handleQaRequest(spyOversizedReq, engineSpy)
+  assert.equal(spyOversizedRes.status, 413)
+  assert.equal(engineInvoked, false, 'Downstream engine.answer was invoked despite payload being oversized')
+})
+
 test('Subphase 9.4: ArchitectureQaEngine distinguishes 429 rate limiting from 5028 model deprecation and provider errors', async () => {
   const arch = createSampleArchitecture()
   const retriever = createTestRetriever()
@@ -1316,8 +1534,8 @@ test('Area 1 Regression: Architecture switch race condition with deferred networ
 })
 
 test('Area 2 Regression: Colossal graph where mandatory context alone exceeds 24,000 characters throws ArchitectureValidationError deterministically', async () => {
-  // Construct a colossal graph with 250 components and 300 connections
-  const components = Array.from({ length: 250 }, (_, i) => ({
+  // Construct a colossal graph with 120 components and 150 connections (~55 KB payload, >35,000 char prompt context)
+  const components = Array.from({ length: 120 }, (_, i) => ({
     id: `cmp-colossal-${i}`,
     name: `Colossal Cluster Microservice Node ${i}`,
     type: 'service' as const,
@@ -1328,10 +1546,10 @@ test('Area 2 Regression: Colossal graph where mandatory context alone exceeds 24
     citationIds: [],
   }))
 
-  const connections = Array.from({ length: 300 }, (_, i) => ({
+  const connections = Array.from({ length: 150 }, (_, i) => ({
     id: `conn-colossal-${i}`,
-    sourceComponentId: `cmp-colossal-${i % 250}`,
-    targetComponentId: `cmp-colossal-${(i + 1) % 250}`,
+    sourceComponentId: `cmp-colossal-${i % 120}`,
+    targetComponentId: `cmp-colossal-${(i + 1) % 120}`,
     protocol: 'grpc' as const,
     isAsync: i % 2 === 0,
     description: `High-frequency RPC connection ${i}`,
@@ -1339,7 +1557,7 @@ test('Area 2 Regression: Colossal graph where mandatory context alone exceeds 24
 
   const colossalArch = createSampleArchitecture({
     id: 'arch-colossal',
-    title: 'Colossal 250-Node Architecture',
+    title: 'Colossal 120-Node Architecture',
     components,
     connections,
   })
