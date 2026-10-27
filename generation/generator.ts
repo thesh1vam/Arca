@@ -206,7 +206,8 @@ export class ArchitectureGenerator {
         }))
         throw new ArchitectureValidationError(
           'Generated architecture violated canonical schema constraints.',
-          details
+          details,
+          'output'
         )
       }
 

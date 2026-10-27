@@ -243,7 +243,8 @@ export class ComponentExplainer {
           field: i.path.join('.'),
           message: i.message,
           code: i.code,
-        }))
+        })),
+        'output'
       )
     }
 
@@ -467,7 +468,11 @@ export class ComponentExplainer {
         message: i.message,
         code: i.code,
       }))
-      throw new ArchitectureValidationError('Component explanation violated contract schema.', details)
+      throw new ArchitectureValidationError(
+        'Component explanation violated contract schema.',
+        details,
+        'output'
+      )
     }
 
     return responseValidation.data

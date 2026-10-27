@@ -18,9 +18,11 @@ import type { Architecture } from '../domain/architecture.ts'
 import type { Requirements } from '../domain/requirements.ts'
 import type { ComponentExplanationFocus } from '../contracts/explain.ts'
 import {
+  ArchitectureValidationError,
   buildRetrievalQueryForComponent,
   ComponentExplainer,
   ComponentNotFoundError,
+  GenerationParsingError,
   GenerationProviderError,
   MockGenerationProvider,
 } from '../generation/index.ts'
@@ -32,6 +34,7 @@ import {
   SemanticRetriever,
   VectorSearchError,
 } from '../retrieval/index.ts'
+import { handleExplainRequest } from '../app/api/component/explain/handler.ts'
 import { POST } from '../app/api/component/explain/route.ts'
 
 function createSampleRequirements(): Requirements {
@@ -548,6 +551,330 @@ test('POST /api/component/explain validates requests and returns canonical respo
   assert.equal(validBody.data?.componentId, 'cmp-db')
   assert.ok(validBody.data?.explanation.includes('PostgreSQL Relational DB'))
   assert.equal(validBody.data?.citations.length, 1)
+})
+
+test('POST /api/component/explain: schema-invalid JSON within size limit returns HTTP 400', async () => {
+  const arch = createSampleArchitecture()
+  const schemaInvalidReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      // componentId missing
+      architecture: arch,
+      focus: 'overview',
+    }),
+  })
+  const schemaInvalidRes = await POST(schemaInvalidReq)
+  assert.equal(schemaInvalidRes.status, 400)
+  const schemaData = (await schemaInvalidRes.json()) as any
+  assert.equal(schemaData.success, false)
+  assert.equal(schemaData.error.code, 'INVALID_INPUT')
+  assert.ok(Array.isArray(schemaData.error.details))
+})
+
+test('POST /api/component/explain: declared Content-Length above 100 KB returns HTTP 413', async () => {
+  const arch = createSampleArchitecture()
+  const oversizedHeaderReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '105000',
+    },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'overview',
+    }),
+  })
+  const oversizedHeaderRes = await POST(oversizedHeaderReq)
+  assert.equal(oversizedHeaderRes.status, 413)
+  assert.equal(oversizedHeaderRes.headers.get('cache-control'), 'no-store')
+  const headerData = (await oversizedHeaderRes.json()) as any
+  assert.equal(headerData.success, false)
+  assert.equal(headerData.error.code, 'INVALID_INPUT')
+  assert.equal(headerData.error.statusCode, 413)
+  assert.ok(headerData.error.message.includes('100000 bytes'))
+})
+
+test('POST /api/component/explain: unmeasured streamed body crossing 100 KB cancels reader and returns HTTP 413', async () => {
+  let cancelCalled = false
+  let cancelReason: unknown = null
+  const streamedOversized = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(25_000).fill(120))
+    },
+    cancel(reason) {
+      cancelCalled = true
+      cancelReason = reason
+    },
+  })
+
+  const streamedReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: streamedOversized,
+    duplex: 'half',
+  } as RequestInit)
+
+  const streamedRes = await POST(streamedReq)
+  assert.equal(streamedRes.status, 413)
+  assert.equal(cancelCalled, true, 'Stream reader must be cancelled upon crossing byte limit')
+  assert.ok(String(cancelReason).includes('maximum allowed size'))
+  const streamData = (await streamedRes.json()) as any
+  assert.equal(streamData.success, false)
+  assert.equal(streamData.error.code, 'INVALID_INPUT')
+  assert.equal(streamData.error.statusCode, 413)
+})
+
+test('POST /api/component/explain: multibyte UTF-8 input crossing byte limit returns HTTP 413', async () => {
+  const arch = createSampleArchitecture()
+  // 35,000 euro signs = 35,000 JS characters, but 105,000 UTF-8 bytes (> 100 KB)
+  const multibyteReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: {
+        ...arch,
+        summary: '€'.repeat(35_000),
+      },
+      focus: 'overview',
+    }),
+  })
+  const multibyteRes = await POST(multibyteReq)
+  assert.equal(multibyteRes.status, 413)
+  const multibyteData = (await multibyteRes.json()) as any
+  assert.equal(multibyteData.success, false)
+  assert.equal(multibyteData.error.code, 'INVALID_INPUT')
+  assert.equal(multibyteData.error.statusCode, 413)
+})
+
+test('POST /api/component/explain: inaccurate Content-Length under limit with oversized stream returns HTTP 413', async () => {
+  let inaccurateCancelCalled = false
+  const inaccurateStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(25_000).fill(120))
+    },
+    cancel() {
+      inaccurateCancelCalled = true
+    },
+  })
+  const inaccurateReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '5000',
+    },
+    body: inaccurateStream,
+    duplex: 'half',
+  } as RequestInit)
+  const inaccurateRes = await POST(inaccurateReq)
+  assert.equal(inaccurateRes.status, 413)
+  assert.equal(inaccurateCancelCalled, true, 'Stream must be cancelled even when declared Content-Length was low')
+  const inaccurateData = (await inaccurateRes.json()) as any
+  assert.equal(inaccurateData.error.code, 'INVALID_INPUT')
+  assert.equal(inaccurateData.error.statusCode, 413)
+})
+
+test('POST /api/component/explain: malformed, negative, or decimal Content-Length headers return HTTP 400', async () => {
+  const arch = createSampleArchitecture()
+  const malformedLengths = ['-10', 'bad-len', '33.3', '50MB']
+  for (const badLength of malformedLengths) {
+    const badLengthReq = new Request('http://localhost/api/component/explain', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': badLength,
+      },
+      body: JSON.stringify({
+        componentId: 'cmp-db',
+        architecture: arch,
+        focus: 'overview',
+      }),
+    })
+    const badLengthRes = await POST(badLengthReq)
+    assert.equal(badLengthRes.status, 400, `Expected 400 for Content-Length "${badLength}"`)
+    const badLengthData = (await badLengthRes.json()) as any
+    assert.equal(badLengthData.error.code, 'INVALID_INPUT')
+    assert.equal(badLengthData.error.statusCode, 400)
+    assert.ok(badLengthData.error.message.includes('Malformed Content-Length'))
+  }
+})
+
+test('POST /api/component/explain: stream failure before reaching size limit returns HTTP 400', async () => {
+  const failingStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(100).fill(120))
+      controller.error(new Error('Premature socket disconnect'))
+    },
+  })
+  const streamErrorReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: failingStream,
+    duplex: 'half',
+  } as RequestInit)
+  const streamErrorRes = await POST(streamErrorReq)
+  assert.equal(streamErrorRes.status, 400)
+  const streamErrorData = (await streamErrorRes.json()) as any
+  assert.equal(streamErrorData.error.code, 'INVALID_INPUT')
+  assert.equal(streamErrorData.error.statusCode, 400)
+  assert.ok(streamErrorData.error.message.includes('Failed to read request body stream'))
+})
+
+test('POST /api/component/explain: stream cancellation failure does not mask HTTP 413 response', async () => {
+  const streamWithThrowingCancel = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(25_000).fill(120))
+    },
+    cancel() {
+      throw new Error('Cancel failed unexpectedly in underlying runtime')
+    },
+  })
+  const req = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: streamWithThrowingCancel,
+    duplex: 'half',
+  } as RequestInit)
+  const res = await POST(req)
+  assert.equal(res.status, 413, 'Cancellation failure must NOT mask HTTP 413')
+  const data = (await res.json()) as any
+  assert.equal(data.error.code, 'INVALID_INPUT')
+  assert.equal(data.error.statusCode, 413)
+})
+
+test('POST /api/component/explain: oversized request never invokes downstream explainer or retrieval', async () => {
+  const arch = createSampleArchitecture()
+  let explainerInvoked = false
+  const explainerSpy = {
+    async explain() {
+      explainerInvoked = true
+      throw new Error('Downstream explainer.explain must NOT be called on oversized requests')
+    },
+  } as unknown as ComponentExplainer
+
+  const spyOversizedReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '150000',
+    },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'overview',
+    }),
+  })
+  const spyOversizedRes = await handleExplainRequest(spyOversizedReq, explainerSpy)
+  assert.equal(spyOversizedRes.status, 413)
+  assert.equal(explainerInvoked, false, 'Downstream explainer.explain was invoked despite payload being oversized')
+})
+
+test('POST /api/component/explain maps server-side model output errors to HTTP 500 INTERNAL_ERROR (NOT 400)', async () => {
+  const arch = createSampleArchitecture()
+
+  // 1. GenerationParsingError (model emits malformed JSON during deep explanation)
+  const parsingFailingExplainer = {
+    async explain() {
+      throw new GenerationParsingError('Unexpected token in JSON at position 10', '{"bad')
+    },
+  } as unknown as ComponentExplainer
+
+  const req1 = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'overview',
+      forceGeneration: true,
+    }),
+  })
+  const res1 = await handleExplainRequest(req1, parsingFailingExplainer)
+  assert.equal(res1.status, 500)
+  const data1 = (await res1.json()) as any
+  assert.equal(data1.success, false)
+  assert.equal(data1.error.code, 'INTERNAL_ERROR')
+  assert.equal(data1.error.statusCode, 500)
+  assert.ok(data1.error.message.includes('Generation model output error'))
+
+  // 2. ArchitectureValidationError on model output (stage === 'output')
+  const schemaFailingExplainer = {
+    async explain() {
+      throw new ArchitectureValidationError('Model produced malformed explanation output', undefined, 'output')
+    },
+  } as unknown as ComponentExplainer
+
+  const req2 = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'overview',
+      forceGeneration: true,
+    }),
+  })
+  const res2 = await handleExplainRequest(req2, schemaFailingExplainer)
+  assert.equal(res2.status, 500)
+  const data2 = (await res2.json()) as any
+  assert.equal(data2.success, false)
+  assert.equal(data2.error.code, 'INTERNAL_ERROR')
+  assert.equal(data2.error.statusCode, 500)
+  assert.ok(data2.error.message.includes('Generation model output error'))
+})
+
+test('POST /api/component/explain maps RATE_LIMITED to HTTP 429 and SERVICE_UNAVAILABLE to HTTP 503', async () => {
+  const arch = createSampleArchitecture()
+
+  // 1. RATE_LIMITED -> 429
+  const rateLimitedExplainer = {
+    async explain() {
+      throw new GenerationProviderError('Rate limit exceeded: 429', 'RATE_LIMITED')
+    },
+  } as unknown as ComponentExplainer
+
+  const req1 = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'overview',
+      forceGeneration: true,
+    }),
+  })
+  const res1 = await handleExplainRequest(req1, rateLimitedExplainer)
+  assert.equal(res1.status, 429)
+  const data1 = (await res1.json()) as any
+  assert.equal(data1.success, false)
+  assert.equal(data1.error.code, 'RATE_LIMITED')
+  assert.equal(data1.error.statusCode, 429)
+
+  // 2. SERVICE_UNAVAILABLE -> 503
+  const unavailableExplainer = {
+    async explain() {
+      throw new GenerationProviderError('Service temporarily unavailable: 503', 'SERVICE_UNAVAILABLE')
+    },
+  } as unknown as ComponentExplainer
+
+  const req2 = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      componentId: 'cmp-db',
+      architecture: arch,
+      focus: 'overview',
+      forceGeneration: true,
+    }),
+  })
+  const res2 = await handleExplainRequest(req2, unavailableExplainer)
+  assert.equal(res2.status, 503)
+  const data2 = (await res2.json()) as any
+  assert.equal(data2.success, false)
+  assert.equal(data2.error.code, 'SERVICE_UNAVAILABLE')
+  assert.equal(data2.error.statusCode, 503)
 })
 
 test('fast-path decision matrix: complete context reuses architecture data across all supported focuses', async () => {

@@ -22,6 +22,7 @@ import {
 } from '../evaluation/generation-harness.ts'
 import { buildQaPrompt } from '../generation/qa-prompt.ts'
 import type { QaResponse } from '../contracts/qa.ts'
+import type { Citation } from '../domain/index.ts'
 
 test('detectEvidenceAbstention accurately recognizes literature evidence boundary disclosures', () => {
   assert.equal(

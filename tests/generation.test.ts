@@ -36,6 +36,7 @@ import {
   SemanticRetriever,
   VectorSearchError,
 } from '../retrieval/index.ts'
+import { handleGenerateRequest } from '../app/api/architecture/generate/handler.ts'
 import { POST } from '../app/api/architecture/generate/route.ts'
 
 function createSampleRequirements(overrides?: Partial<Requirements>): Requirements {
@@ -956,7 +957,9 @@ test('POST /api/architecture/generate handles invalid JSON and schema validation
     if (savedToken) process.env.CLOUDFLARE_API_TOKEN = savedToken
   }
 
-  // 4. Request size bound enforcement (HTTP 413)
+})
+
+test('POST /api/architecture/generate: declared Content-Length above 100 KB returns HTTP 413', async () => {
   const oversizedReq = new Request('http://localhost:3000/api/architecture/generate', {
     method: 'POST',
     headers: {
@@ -972,6 +975,195 @@ test('POST /api/architecture/generate handles invalid JSON and schema validation
   const oversizedData = (await oversizedRes.json()) as { success: boolean; error: { code: string; message: string } }
   assert.equal(oversizedData.success, false)
   assert.ok(oversizedData.error.message.includes('maximum allowed size'))
+})
+
+test('POST /api/architecture/generate: inaccurate Content-Length under limit with oversized stream returns HTTP 413', async () => {
+  let streamCancelled = false
+  const inaccurateStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(25_000).fill(120))
+    },
+    cancel() {
+      streamCancelled = true
+    },
+  })
+  const inaccurateReq = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '5000',
+    },
+    body: inaccurateStream,
+    duplex: 'half',
+  } as RequestInit)
+  const inaccurateRes = await POST(inaccurateReq)
+  assert.equal(inaccurateRes.status, 413)
+  assert.equal(streamCancelled, true, 'Stream reader must be cancelled when stream exceeds limit')
+  const inaccurateData = (await inaccurateRes.json()) as any
+  assert.equal(inaccurateData.error.code, 'INVALID_INPUT')
+  assert.equal(inaccurateData.error.statusCode, 413)
+})
+
+test('POST /api/architecture/generate: malformed Content-Length header returns HTTP 400', async () => {
+  const badLengthReq = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '-999',
+    },
+    body: JSON.stringify({ requirements: createSampleRequirements() }),
+  })
+  const badLengthRes = await POST(badLengthReq)
+  assert.equal(badLengthRes.status, 400)
+  const badLengthData = (await badLengthRes.json()) as any
+  assert.equal(badLengthData.error.code, 'INVALID_INPUT')
+  assert.equal(badLengthData.error.statusCode, 400)
+  assert.ok(badLengthData.error.message.includes('Malformed Content-Length'))
+})
+
+test('POST /api/architecture/generate: oversized request never invokes downstream generator', async () => {
+  let generatorInvoked = false
+  const generatorSpy = {
+    async generate() {
+      generatorInvoked = true
+      throw new Error('Downstream generator.generate must NOT be called on oversized requests')
+    },
+  } as unknown as ArchitectureGenerator
+
+  const spyOversizedReq = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': '150000',
+    },
+    body: JSON.stringify({ requirements: createSampleRequirements() }),
+  })
+  const spyOversizedRes = await handleGenerateRequest(spyOversizedReq, generatorSpy)
+  assert.equal(spyOversizedRes.status, 413)
+  assert.equal(generatorInvoked, false, 'Downstream generator.generate was invoked despite payload being oversized')
+})
+
+test('POST /api/architecture/generate maps server-side model errors to HTTP 500 INTERNAL_ERROR (NOT 400)', async () => {
+  const reqs = createSampleRequirements()
+
+  // 1. GenerationParsingError (model emits malformed JSON)
+  const parsingFailingGenerator = {
+    async generate() {
+      throw new GenerationParsingError('Unexpected token in JSON at position 12', '{"bad')
+    },
+  } as unknown as ArchitectureGenerator
+
+  const req1 = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements: reqs }),
+  })
+  const res1 = await handleGenerateRequest(req1, parsingFailingGenerator)
+  assert.equal(res1.status, 500)
+  const data1 = (await res1.json()) as any
+  assert.equal(data1.success, false)
+  assert.equal(data1.error.code, 'INTERNAL_ERROR')
+  assert.equal(data1.error.statusCode, 500)
+  assert.ok(data1.error.message.includes('Generation model output error'))
+
+  // 2. ArchitectureValidationError on model output (stage === 'output')
+  const schemaFailingGenerator = {
+    async generate() {
+      throw new ArchitectureValidationError('Generated architecture violated canonical schema constraints.', undefined, 'output')
+    },
+  } as unknown as ArchitectureGenerator
+
+  const req2 = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements: reqs }),
+  })
+  const res2 = await handleGenerateRequest(req2, schemaFailingGenerator)
+  assert.equal(res2.status, 500)
+  const data2 = (await res2.json()) as any
+  assert.equal(data2.success, false)
+  assert.equal(data2.error.code, 'INTERNAL_ERROR')
+  assert.equal(data2.error.statusCode, 500)
+
+  // 3. ArchitectureIntegrityError (integrity violation)
+  const integrityFailingGenerator = {
+    async generate() {
+      throw new ArchitectureIntegrityError('Duplicate component ID "cmp-1"')
+    },
+  } as unknown as ArchitectureGenerator
+
+  const req3 = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements: reqs }),
+  })
+  const res3 = await handleGenerateRequest(req3, integrityFailingGenerator)
+  assert.equal(res3.status, 500)
+  const data3 = (await res3.json()) as any
+  assert.equal(data3.success, false)
+  assert.equal(data3.error.code, 'INTERNAL_ERROR')
+  assert.equal(data3.error.statusCode, 500)
+
+  // 4. ArchitectureGroundingError (hallucinated citation)
+  const groundingFailingGenerator = {
+    async generate() {
+      throw new ArchitectureGroundingError('Cited non-existent chunk ID "chk-ghost"')
+    },
+  } as unknown as ArchitectureGenerator
+
+  const req4 = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements: reqs }),
+  })
+  const res4 = await handleGenerateRequest(req4, groundingFailingGenerator)
+  assert.equal(res4.status, 500)
+  const data4 = (await res4.json()) as any
+  assert.equal(data4.success, false)
+  assert.equal(data4.error.code, 'INTERNAL_ERROR')
+  assert.equal(data4.error.statusCode, 500)
+})
+
+test('POST /api/architecture/generate maps RATE_LIMITED to HTTP 429 and SERVICE_UNAVAILABLE to HTTP 503', async () => {
+  const reqs = createSampleRequirements()
+
+  // 1. RATE_LIMITED -> 429
+  const rateLimitedGenerator = {
+    async generate() {
+      throw new GenerationProviderError('Rate limit exceeded: 429', 'RATE_LIMITED')
+    },
+  } as unknown as ArchitectureGenerator
+
+  const req1 = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements: reqs }),
+  })
+  const res1 = await handleGenerateRequest(req1, rateLimitedGenerator)
+  assert.equal(res1.status, 429)
+  const data1 = (await res1.json()) as any
+  assert.equal(data1.success, false)
+  assert.equal(data1.error.code, 'RATE_LIMITED')
+  assert.equal(data1.error.statusCode, 429)
+
+  // 2. SERVICE_UNAVAILABLE -> 503
+  const unavailableGenerator = {
+    async generate() {
+      throw new GenerationProviderError('Service temporarily unavailable: 503', 'SERVICE_UNAVAILABLE')
+    },
+  } as unknown as ArchitectureGenerator
+
+  const req2 = new Request('http://localhost:3000/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements: reqs }),
+  })
+  const res2 = await handleGenerateRequest(req2, unavailableGenerator)
+  assert.equal(res2.status, 503)
+  const data2 = (await res2.json()) as any
+  assert.equal(data2.success, false)
+  assert.equal(data2.error.code, 'SERVICE_UNAVAILABLE')
+  assert.equal(data2.error.statusCode, 503)
 })
 
 test('verifyArchitectureIntegrity rejects ungrounded sourceChunkIds on components', () => {
