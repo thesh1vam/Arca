@@ -3,8 +3,8 @@
 import { useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { TopNavBar, Footer } from '@/components/shell'
-import type { ApiResponse } from '@/contracts/error'
 import type { GenerateArchitectureResponse } from '@/contracts/architecture'
+import { parseApiResponse, isAbortError, getSafeErrorMessage } from '@/utils/api-client'
 import {
   createErrorRequest,
   createPendingRequest,
@@ -83,7 +83,15 @@ export function ArcaHome() {
         return
       }
 
-      const data = (await res.json()) as ApiResponse<GenerateArchitectureResponse>
+      const data = await parseApiResponse<GenerateArchitectureResponse>(
+        res,
+        'Failed to synthesize architecture.'
+      )
+
+      if (latestRequestIdRef.current !== reqStartedAt) {
+        return
+      }
+
       if (data.success && data.data?.architecture) {
         // Validate response payload against canonical architecture schema
         const validation = architectureSchema.safeParse(data.data.architecture)
@@ -108,13 +116,13 @@ export function ArcaHome() {
         setGenerationRequest(createErrorRequest(errorMsg, reqStartedAt))
       }
     } catch (err) {
-      if (latestRequestIdRef.current !== reqStartedAt) {
+      if (latestRequestIdRef.current !== reqStartedAt || isAbortError(err)) {
         return
       }
       clearArchitecture()
       setGenerationRequest(
         createErrorRequest(
-          err instanceof Error ? err.message : 'Network error during architecture generation.',
+          getSafeErrorMessage(err, 'Network error during architecture generation.'),
           reqStartedAt
         )
       )
