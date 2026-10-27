@@ -20,6 +20,8 @@ import {
 import type { CloudflareEnv } from '../../../generation/index.ts'
 import { qaRequestSchema } from '../../../validation/contracts.ts'
 
+import { readBoundedJsonBody } from '../request.ts'
+
 export function createProductionQaEngine(env?: CloudflareEnv): ArchitectureQaEngine {
   const { retriever, generationProvider } = createInfrastructureProviders(env)
   return new ArchitectureQaEngine({
@@ -32,26 +34,12 @@ export async function handleQaRequest(
   request: Request,
   engineOverride?: ArchitectureQaEngine
 ): Promise<Response> {
-  // 1. Defensively parse request JSON
-  let body: unknown
-  try {
-    body = await request.json()
-  } catch {
-    return Response.json(
-      {
-        success: false,
-        error: {
-          code: 'INVALID_INPUT',
-          message: 'Malformed JSON payload in request body.',
-          statusCode: 400,
-        },
-      },
-      {
-        status: 400,
-        headers: { 'Cache-Control': 'no-store' },
-      }
-    )
+  // 1. Bounded body consumption & JSON parsing (100 KB limit)
+  const bodyResult = await readBoundedJsonBody(request)
+  if (!bodyResult.success) {
+    return bodyResult.response
   }
+  const body = bodyResult.data
 
   // 2. Validate request payload against canonical schema
   const validation = qaRequestSchema.safeParse(body)
