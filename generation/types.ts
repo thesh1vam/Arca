@@ -18,6 +18,7 @@ export interface GenerationProviderOptions {
   readonly temperature?: number
   readonly maxTokens?: number
   readonly timeoutMs?: number
+  readonly signal?: AbortSignal
 }
 
 /**
