@@ -203,7 +203,18 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     })
 
     if (vectorizeRecords.length > 0) {
-      await this.upsertVectorizeRecords(vectorizeRecords)
+      try {
+        await this.upsertVectorizeRecords(vectorizeRecords)
+      } catch (vecErr) {
+        if (!wasPreviouslyCompleted) {
+          try {
+            await this.markDocumentFailed(documentId)
+          } catch {
+            // Ignore status update failure on vector error
+          }
+        }
+        throw vecErr
+      }
     }
 
     // Step 2: Write chunk records to D1 with compensation on failure
@@ -258,11 +269,15 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         }
 
         try {
-          const placeholders = newlyCreatedChunkIds.map(() => '?').join(', ')
-          await this.executeD1Query(
-            `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
-            [...newlyCreatedChunkIds, documentId]
-          )
+          // Batch deletion in slices of 50 to respect SQLite bound parameter limits
+          for (let i = 0; i < newlyCreatedChunkIds.length; i += 50) {
+            const slice = newlyCreatedChunkIds.slice(i, i + 50)
+            const placeholders = slice.map(() => '?').join(', ')
+            await this.executeD1Query(
+              `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
+              [...slice, documentId]
+            )
+          }
         } catch (d1CleanupErr) {
           console.error('D1 cleanup for failed chunk insert failed:', d1CleanupErr)
         }
@@ -343,6 +358,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ sql, params }),
+      signal: AbortSignal.timeout(15_000),
     })
 
     if (!response.ok) {
@@ -368,6 +384,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         'Content-Type': 'application/x-ndjson',
       },
       body: ndjsonBody,
+      signal: AbortSignal.timeout(15_000),
     })
 
     if (!response.ok) {
@@ -391,6 +408,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ ids }),
+      signal: AbortSignal.timeout(15_000),
     })
 
     if (!response.ok) {
@@ -405,22 +423,28 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
   private async deleteVectorizeRecords(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return
-    const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/delete_by_ids`
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ ids }),
-    })
+    // Chunk in batches of 100 to respect Vectorize API request bounds
+    for (let i = 0; i < ids.length; i += 100) {
+      const slice = ids.slice(i, i + 100)
+      const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/delete_by_ids`
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(
-        `Vectorize delete_by_ids failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
-      )
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ids: slice }),
+        signal: AbortSignal.timeout(15_000),
+      })
+
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(
+          `Vectorize delete_by_ids failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+        )
+      }
     }
   }
 }
