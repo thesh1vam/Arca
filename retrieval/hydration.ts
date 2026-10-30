@@ -165,8 +165,12 @@ export class D1ChunkHydrationProvider implements ChunkHydrationProvider {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ sql, params }),
+        signal: AbortSignal.timeout(10_000),
       })
     } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new HydrationError('D1 chunk hydration query timed out after 10000ms.')
+      }
       throw new HydrationError(
         `Network error querying D1: ${err instanceof Error ? err.message : String(err)}`
       )
@@ -174,8 +178,9 @@ export class D1ChunkHydrationProvider implements ChunkHydrationProvider {
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '')
+      const sanitized = errorText.startsWith('<') ? '' : `: ${errorText.slice(0, 200)}`
       throw new HydrationError(
-        `D1 query failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+        `D1 query failed (HTTP ${response.status})${sanitized}`
       )
     }
 

@@ -136,8 +136,12 @@ export class CloudflareVectorSearchProvider implements VectorSearchProvider {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(10_000),
       })
     } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new VectorSearchError('Vectorize query timed out after 10000ms.')
+      }
       throw new VectorSearchError(
         `Network error during Vectorize query: ${err instanceof Error ? err.message : String(err)}`
       )
@@ -145,8 +149,9 @@ export class CloudflareVectorSearchProvider implements VectorSearchProvider {
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '')
+      const sanitized = errorText.startsWith('<') ? '' : `: ${errorText.slice(0, 200)}`
       throw new VectorSearchError(
-        `Vectorize query failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+        `Vectorize query failed (HTTP ${response.status})${sanitized}`
       )
     }
 
