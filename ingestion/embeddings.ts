@@ -149,6 +149,7 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ text: batch }),
+          signal: AbortSignal.timeout(15_000),
         })
 
         if (response.ok) {
