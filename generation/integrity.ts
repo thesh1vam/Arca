@@ -9,7 +9,7 @@
  * - Resolution of authoritative citation metadata (URLs, publishers, snippets)
  */
 
-import type { Architecture, Citation } from '../domain/index.ts'
+import { DOMAIN_LIMITS, type Architecture, type Citation } from '../domain/index.ts'
 import type { Requirements } from '../domain/requirements.ts'
 import {
   ArchitectureGroundingError,
@@ -33,10 +33,22 @@ export function verifyArchitectureIntegrity(
   inputRequirements: Requirements,
   retrievedCitations: readonly Citation[]
 ): IntegrityVerificationResult {
-  // 1. Component Uniqueness and Non-Emptiness
+  // 1. Component Uniqueness, Non-Emptiness, and Complexity Bounds
   if (!rawArchitecture.components || rawArchitecture.components.length === 0) {
     throw new ArchitectureIntegrityError(
       'Generated architecture contains no components. At least one component is required.'
+    )
+  }
+
+  if (rawArchitecture.components.length > DOMAIN_LIMITS.MAX_COMPONENTS_COUNT) {
+    throw new ArchitectureIntegrityError(
+      `Generated architecture contains ${rawArchitecture.components.length} components, exceeding maximum allowed limit of ${DOMAIN_LIMITS.MAX_COMPONENTS_COUNT}.`
+    )
+  }
+
+  if ((rawArchitecture.connections?.length ?? 0) > DOMAIN_LIMITS.MAX_CONNECTIONS_COUNT) {
+    throw new ArchitectureIntegrityError(
+      `Generated architecture contains ${rawArchitecture.connections!.length} connections, exceeding maximum allowed limit of ${DOMAIN_LIMITS.MAX_CONNECTIONS_COUNT}.`
     )
   }
 
