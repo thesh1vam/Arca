@@ -1,8 +1,10 @@
 /**
- * Architecture Generation Request Handler (Phase 6 / Phase 11.1)
+ * Architecture Generation Request Handler (Phase 6 / Phase 11.1 / Phase 11.2 / Phase 11.3)
  *
  * Implements the edge handler logic for POST /api/architecture/generate,
- * supporting generator injection for deterministic unit testing and error mapping verification.
+ * supporting generator injection for deterministic unit testing, error mapping verification,
+ * structured observability (request correlation, latency measurement, Server-Timing),
+ * and proactive rate limiting to protect expensive Workers AI / Vectorize / D1 resources.
  */
 
 import type { GenerateArchitectureRequest } from '../../../../contracts/architecture.ts'
@@ -18,6 +20,14 @@ import {
 } from '../../../../generation/index.ts'
 import type { CloudflareEnv } from '../../../../generation/index.ts'
 import { generateArchitectureRequestSchema } from '../../../../validation/contracts.ts'
+import { classifyDependency, createResponseAnnotator } from '../../logger.ts'
+import {
+  applyRateLimitHeaders,
+  createRateLimitErrorResponse,
+  RATE_LIMIT_CONFIGS,
+  resolveRateLimiter,
+  type RateLimiter,
+} from '../../rate-limiter.ts'
 import { MAX_REQUEST_BODY_BYTES, readBoundedJsonBody } from '../../request.ts'
 
 export { MAX_REQUEST_BODY_BYTES }
@@ -32,16 +42,48 @@ export function createProductionGenerator(env?: CloudflareEnv): ArchitectureGene
 
 export async function handleGenerateRequest(
   request: Request,
-  generatorOverride?: ArchitectureGenerator
+  generatorOverride?: ArchitectureGenerator,
+  rateLimiterOverride?: RateLimiter
 ): Promise<Response> {
-  // 1. Bounded body consumption & JSON parsing (100 KB limit)
+  const obs = createResponseAnnotator(request, '/api/architecture/generate')
+
+  // 1. Resolve Cloudflare environment
+  let env: CloudflareEnv | undefined
+  try {
+    env = await resolveCloudflareEnv()
+  } catch {
+    // Non-fatal; env will be undefined
+  }
+
+  // 2. Proactive rate limiting check (before body parsing & expensive compute)
+  const limiter = resolveRateLimiter(env, rateLimiterOverride)
+  const rateLimitDecision = await limiter.check(request, RATE_LIMIT_CONFIGS.architectureGenerate)
+
+  if (!rateLimitDecision.allowed) {
+    const errorResponse = createRateLimitErrorResponse(rateLimitDecision)
+    return obs.annotate(errorResponse, {
+      error: {
+        code: 'RATE_LIMITED',
+        message: `Rate limit exceeded. Retry after ${rateLimitDecision.retryAfterSeconds}s`,
+      },
+    })
+  }
+
+  // 3. Bounded body consumption & JSON parsing (100 KB limit)
   const bodyResult = await readBoundedJsonBody(request, MAX_REQUEST_BODY_BYTES)
   if (!bodyResult.success) {
-    return bodyResult.response
+    const status = bodyResult.response.status
+    const annotated = applyRateLimitHeaders(bodyResult.response, rateLimitDecision)
+    return obs.annotate(annotated, {
+      error: {
+        code: 'INVALID_INPUT',
+        message: `Request body rejected with HTTP ${status}`,
+      },
+    })
   }
   const body = bodyResult.data
 
-  // 2. Validate request payload against canonical Zod schema
+  // 4. Validate request payload against canonical Zod schema
   const validation = generateArchitectureRequestSchema.safeParse(body)
   if (!validation.success) {
     const details = validation.error.issues.map((i) => ({
@@ -50,35 +92,238 @@ export async function handleGenerateRequest(
       code: i.code,
     }))
 
-    return Response.json(
-      {
-        success: false,
-        error: {
-          code: 'INVALID_INPUT',
-          message: 'Invalid architecture generation request payload.',
-          statusCode: 400,
-          details,
+    const errorRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'INVALID_INPUT',
+            message: 'Invalid architecture generation request payload.',
+            statusCode: 400,
+            details,
+          },
         },
-      },
-      {
-        status: 400,
-        headers: { 'Cache-Control': 'no-store' },
-      }
+        {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
     )
+
+    return obs.annotate(errorRes, {
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Invalid architecture generation request payload.',
+      },
+    })
   }
 
-  // 2. Initialize generator with runtime Cloudflare bindings or test override
+  // 5. Initialize generator with runtime Cloudflare bindings or test override
   let generator: ArchitectureGenerator
   if (generatorOverride) {
     generator = generatorOverride
   } else {
     try {
-      const env = await resolveCloudflareEnv()
       generator = createProductionGenerator(env)
     } catch (err) {
       if (err instanceof GenerationProviderError) {
         const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
-        return Response.json(
+        const errRes = applyRateLimitHeaders(
+          Response.json(
+            {
+              success: false,
+              error: {
+                code: err.code,
+                message: err.message,
+                statusCode,
+              },
+            },
+            {
+              status: statusCode,
+              headers: { 'Cache-Control': 'no-store' },
+            }
+          ),
+          rateLimitDecision
+        )
+
+        return obs.annotate(errRes, {
+          error: {
+            code: err.code,
+            message: err.message,
+            dependency: classifyDependency(err),
+          },
+        })
+      }
+
+      const internalRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: 'Failed to initialize architecture generation service.',
+              statusCode: 500,
+            },
+          },
+          {
+            status: 500,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(internalRes, {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Failed to initialize architecture generation service.',
+          dependency: 'runtime',
+        },
+      })
+    }
+  }
+
+  // 6. Execute generation pipeline
+  try {
+    const result = await generator.generate(validation.data as GenerateArchitectureRequest)
+
+    const successResponse = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: true,
+          data: result,
+        },
+        {
+          status: 200,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
+    )
+
+    return obs.annotate(successResponse)
+  } catch (err) {
+    if (err instanceof GenerationParsingError) {
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: `Generation model output error: ${err.message}`,
+              statusCode: 500,
+            },
+          },
+          {
+            status: 500,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: err.message,
+          dependency: 'workers-ai',
+        },
+      })
+    }
+
+    if (
+      err instanceof ArchitectureIntegrityError ||
+      err instanceof ArchitectureGroundingError
+    ) {
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: `Generated architecture integrity violation: ${err.message}`,
+              statusCode: 500,
+            },
+          },
+          {
+            status: 500,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: err.message,
+          dependency: 'runtime',
+        },
+      })
+    }
+
+    if (err instanceof ArchitectureValidationError) {
+      if (err.stage === 'output') {
+        const errRes = applyRateLimitHeaders(
+          Response.json(
+            {
+              success: false,
+              error: {
+                code: 'INTERNAL_ERROR',
+                message: `Generation model output error: ${err.message}`,
+                statusCode: 500,
+                details: err.details,
+              },
+            },
+            {
+              status: 500,
+              headers: { 'Cache-Control': 'no-store' },
+            }
+          ),
+          rateLimitDecision
+        )
+
+        return obs.annotate(errRes, {
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: err.message,
+            dependency: 'workers-ai',
+          },
+        })
+      }
+
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INVALID_INPUT',
+              message: err.message,
+              statusCode: 400,
+              details: err.details,
+            },
+          },
+          {
+            status: 400,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INVALID_INPUT',
+          message: err.message,
+        },
+      })
+    }
+
+    if (err instanceof GenerationProviderError) {
+      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+      const errRes = applyRateLimitHeaders(
+        Response.json(
           {
             success: false,
             error: {
@@ -91,145 +336,43 @@ export async function handleGenerateRequest(
             status: statusCode,
             headers: { 'Cache-Control': 'no-store' },
           }
-        )
-      }
-
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: 'Failed to initialize architecture generation service.',
-            statusCode: 500,
-          },
-        },
-        {
-          status: 500,
-          headers: { 'Cache-Control': 'no-store' },
-        }
+        ),
+        rateLimitDecision
       )
-    }
-  }
 
-  // 3. Execute generation pipeline
-  try {
-    const result = await generator.generate(validation.data as GenerateArchitectureRequest)
-
-    return Response.json(
-      {
-        success: true,
-        data: result,
-      },
-      {
-        status: 200,
-        headers: { 'Cache-Control': 'no-store' },
-      }
-    )
-  } catch (err) {
-    if (err instanceof GenerationParsingError) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: `Generation model output error: ${err.message}`,
-            statusCode: 500,
-          },
-        },
-        {
-          status: 500,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (
-      err instanceof ArchitectureIntegrityError ||
-      err instanceof ArchitectureGroundingError
-    ) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: `Generated architecture integrity violation: ${err.message}`,
-            statusCode: 500,
-          },
-        },
-        {
-          status: 500,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (err instanceof ArchitectureValidationError) {
-      if (err.stage === 'output') {
-        return Response.json(
-          {
-            success: false,
-            error: {
-              code: 'INTERNAL_ERROR',
-              message: `Generation model output error: ${err.message}`,
-              statusCode: 500,
-              details: err.details,
-            },
-          },
-          {
-            status: 500,
-            headers: { 'Cache-Control': 'no-store' },
-          }
-        )
-      }
-
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_INPUT',
-            message: err.message,
-            statusCode: 400,
-            details: err.details,
-          },
-        },
-        {
-          status: 400,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (err instanceof GenerationProviderError) {
-      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: err.code,
-            message: err.message,
-            statusCode,
-          },
-        },
-        {
-          status: statusCode,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    return Response.json(
-      {
-        success: false,
+      return obs.annotate(errRes, {
         error: {
-          code: 'INTERNAL_ERROR',
-          message: 'An unexpected error occurred during architecture generation.',
-          statusCode: 500,
+          code: err.code,
+          message: err.message,
+          dependency: classifyDependency(err),
         },
-      },
-      {
-        status: 500,
-        headers: { 'Cache-Control': 'no-store' },
-      }
+      })
+    }
+
+    const fatalRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'An unexpected error occurred during architecture generation.',
+            statusCode: 500,
+          },
+        },
+        {
+          status: 500,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
     )
+
+    return obs.annotate(fatalRes, {
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+        dependency: 'runtime',
+      },
+    })
   }
 }
