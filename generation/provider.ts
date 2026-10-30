@@ -91,6 +91,10 @@ export function normalizeWorkersAiError(
   err: unknown,
   httpStatus?: number
 ): GenerationProviderError {
+  if (err instanceof Error && err.name === 'AbortError') {
+    throw err
+  }
+
   if (err instanceof GenerationProviderError) {
     return err
   }
@@ -172,9 +176,16 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
       { role: 'user', content: prompt.userPrompt },
     ]
 
+    if (options?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
     // Path 1: Native Cloudflare Worker Binding
     if ('binding' in this.config) {
       let timerId: ReturnType<typeof setTimeout> | undefined
+      let abortListener: (() => void) | undefined
       try {
         const timeoutPromise = new Promise<never>((_, reject) => {
           timerId = setTimeout(
@@ -189,13 +200,35 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
           )
         })
 
+        const abortPromise = new Promise<never>((_, reject) => {
+          if (options?.signal?.aborted) {
+            const err = new Error('This operation was aborted')
+            err.name = 'AbortError'
+            return reject(err)
+          }
+          if (options?.signal) {
+            abortListener = () => {
+              const err = new Error('This operation was aborted')
+              err.name = 'AbortError'
+              reject(err)
+            }
+            options.signal.addEventListener('abort', abortListener, { once: true })
+          }
+        })
+
         const runPromise = this.config.binding.run(model, {
           messages,
           max_tokens: maxTokens,
           temperature,
         })
 
-        const res = await Promise.race([runPromise, timeoutPromise])
+        // Attach a no-op rejection handler to runPromise so that if cancellation
+        // or timeout wins the race, a subsequent rejection from the background
+        // native inference does not trigger an unhandled rejection. This does NOT
+        // cancel the underlying GPU inference in workerd.
+        runPromise.catch(() => {})
+
+        const res = await Promise.race([runPromise, timeoutPromise, abortPromise])
         const outputText = extractResponseText(res)
 
         if (!outputText.trim()) {
@@ -213,11 +246,17 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
         if (timerId !== undefined) {
           clearTimeout(timerId)
         }
+        if (options?.signal && abortListener) {
+          options.signal.removeEventListener('abort', abortListener)
+        }
       }
     }
 
     // Path 2: Cloudflare REST API
     const url = `https://api.cloudflare.com/client/v4/accounts/${this.config.accountId}/ai/run/${model}`
+    const fetchSignal = options?.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs)
 
     let response: Response
     try {
@@ -232,7 +271,7 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
           max_tokens: maxTokens,
           temperature,
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: fetchSignal,
       })
     } catch (err) {
       throw normalizeWorkersAiError(err)
@@ -328,11 +367,37 @@ export class MockGenerationProvider implements GenerationProvider {
     this.delayMs = ms
   }
 
-  async generate(prompt: GenerationPrompt): Promise<string> {
+  async generate(
+    prompt: GenerationPrompt,
+    options?: GenerationProviderOptions
+  ): Promise<string> {
+    if (options?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
     this.capturedPrompts.push(prompt)
 
     if (this.delayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.delayMs))
+      await new Promise((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout>
+        const listener = () => {
+          clearTimeout(timer)
+          const err = new Error('This operation was aborted')
+          err.name = 'AbortError'
+          reject(err)
+        }
+        if (options?.signal) {
+          options.signal.addEventListener('abort', listener, { once: true })
+        }
+        timer = setTimeout(() => {
+          if (options?.signal) {
+            options.signal.removeEventListener('abort', listener)
+          }
+          resolve(undefined)
+        }, this.delayMs)
+      })
     }
 
     if (this.mockSequence.length > 0) {
