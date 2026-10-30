@@ -138,8 +138,15 @@ export class ArchitectureGenerator {
    * Includes controlled, bounded recovery (max 1 retry) if the model produces self-connections.
    */
   async generate(
-    request: GenerateArchitectureRequest
+    request: GenerateArchitectureRequest,
+    executionOptions?: { signal?: AbortSignal }
   ): Promise<GenerateArchitectureResponse> {
+    if (executionOptions?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
     // 1. Validate request payload against canonical request contract
     const requestValidation = generateArchitectureRequestSchema.safeParse(request)
     if (!requestValidation.success) {
@@ -152,6 +159,12 @@ export class ArchitectureGenerator {
     }
 
     const { requirements, options } = requestValidation.data
+
+    if (executionOptions?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
 
     // 2. Semantic Retrieval from Phase 5 Knowledge Base
     let retrievalResult: RetrievalResult
@@ -187,7 +200,15 @@ export class ArchitectureGenerator {
     const MAX_ATTEMPTS = 2
 
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const rawOutput = await this.generationProvider.generate(currentPrompt)
+      if (executionOptions?.signal?.aborted) {
+        const abortErr = new Error('This operation was aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      }
+
+      const rawOutput = await this.generationProvider.generate(currentPrompt, {
+        signal: executionOptions?.signal,
+      })
 
       // 5. Defensively Parse Output JSON
       const parsedJson = parseGenerationJson(rawOutput)
@@ -220,6 +241,11 @@ export class ArchitectureGenerator {
         }))
 
       if (selfConnections.length > 0 && attempt === 0) {
+        if (executionOptions?.signal?.aborted) {
+          const abortErr = new Error('This operation was aborted')
+          abortErr.name = 'AbortError'
+          throw abortErr
+        }
         // Attempt bounded corrective recovery with directive identifying invalid connections and violated constraint
         currentPrompt = buildSelfConnectionCorrectionPrompt(basePrompt, selfConnections)
         continue
