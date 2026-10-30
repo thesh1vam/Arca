@@ -1,8 +1,10 @@
 /**
- * Architecture-Aware Q&A Request Handler (Phase 9)
+ * Architecture-Aware Q&A Request Handler (Phase 9 / Phase 11.1 / Phase 11.2 / Phase 11.3)
  *
  * Implements the core edge handler logic for POST /api/qa, supporting
- * engine injection for deterministic unit testing and error mapping verification.
+ * engine injection for deterministic unit testing, error mapping verification,
+ * structured observability (request correlation, latency measurement, Server-Timing),
+ * and proactive rate limiting to protect Workers AI / Vectorize / D1 resources.
  */
 
 import type { QaRequest } from '../../../contracts/qa.ts'
@@ -19,7 +21,14 @@ import {
 } from '../../../generation/index.ts'
 import type { CloudflareEnv } from '../../../generation/index.ts'
 import { qaRequestSchema } from '../../../validation/contracts.ts'
-
+import { classifyDependency, createResponseAnnotator } from '../logger.ts'
+import {
+  applyRateLimitHeaders,
+  createRateLimitErrorResponse,
+  RATE_LIMIT_CONFIGS,
+  resolveRateLimiter,
+  type RateLimiter,
+} from '../rate-limiter.ts'
 import { readBoundedJsonBody } from '../request.ts'
 
 export function createProductionQaEngine(env?: CloudflareEnv): ArchitectureQaEngine {
@@ -32,16 +41,48 @@ export function createProductionQaEngine(env?: CloudflareEnv): ArchitectureQaEng
 
 export async function handleQaRequest(
   request: Request,
-  engineOverride?: ArchitectureQaEngine
+  engineOverride?: ArchitectureQaEngine,
+  rateLimiterOverride?: RateLimiter
 ): Promise<Response> {
-  // 1. Bounded body consumption & JSON parsing (100 KB limit)
+  const obs = createResponseAnnotator(request, '/api/qa')
+
+  // 1. Resolve Cloudflare environment
+  let env: CloudflareEnv | undefined
+  try {
+    env = await resolveCloudflareEnv()
+  } catch {
+    // Non-fatal; env will be undefined
+  }
+
+  // 2. Proactive rate limiting check (before body parsing & compute)
+  const limiter = resolveRateLimiter(env, rateLimiterOverride)
+  const rateLimitDecision = await limiter.check(request, RATE_LIMIT_CONFIGS.qa)
+
+  if (!rateLimitDecision.allowed) {
+    const errorResponse = createRateLimitErrorResponse(rateLimitDecision)
+    return obs.annotate(errorResponse, {
+      error: {
+        code: 'RATE_LIMITED',
+        message: `Rate limit exceeded. Retry after ${rateLimitDecision.retryAfterSeconds}s`,
+      },
+    })
+  }
+
+  // 3. Bounded body consumption & JSON parsing (100 KB limit)
   const bodyResult = await readBoundedJsonBody(request)
   if (!bodyResult.success) {
-    return bodyResult.response
+    const status = bodyResult.response.status
+    const annotated = applyRateLimitHeaders(bodyResult.response, rateLimitDecision)
+    return obs.annotate(annotated, {
+      error: {
+        code: 'INVALID_INPUT',
+        message: `Request body rejected with HTTP ${status}`,
+      },
+    })
   }
   const body = bodyResult.data
 
-  // 2. Validate request payload against canonical schema
+  // 4. Validate request payload against canonical schema
   const validation = qaRequestSchema.safeParse(body)
   if (!validation.success) {
     const details = validation.error.issues.map((i) => ({
@@ -50,60 +91,184 @@ export async function handleQaRequest(
       code: i.code,
     }))
 
-    return Response.json(
-      {
-        success: false,
-        error: {
-          code: 'INVALID_INPUT',
-          message: 'Invalid architecture Q&A request payload.',
-          statusCode: 400,
-          details,
+    const errRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'INVALID_INPUT',
+            message: 'Invalid architecture Q&A request payload.',
+            statusCode: 400,
+            details,
+          },
         },
-      },
-      {
-        status: 400,
-        headers: { 'Cache-Control': 'no-store' },
-      }
+        {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
     )
+
+    return obs.annotate(errRes, {
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Invalid architecture Q&A request payload.',
+      },
+    })
   }
 
   const requestData = validation.data as QaRequest
 
-  // 3. Verify selected component existence if an ID was specified
+  // 5. Verify selected component existence if an ID was specified
   if (requestData.selectedComponentId) {
     const componentExists = requestData.architecture.components.some(
       (c) => c.id === requestData.selectedComponentId
     )
     if (!componentExists) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'RESOURCE_NOT_FOUND',
-            message: `Component "${requestData.selectedComponentId}" was not found in the provided architecture.`,
-            statusCode: 404,
+      const notFoundRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'RESOURCE_NOT_FOUND',
+              message: `Component "${requestData.selectedComponentId}" was not found in the provided architecture.`,
+              statusCode: 404,
+            },
           },
-        },
-        {
-          status: 404,
-          headers: { 'Cache-Control': 'no-store' },
-        }
+          {
+            status: 404,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
       )
+
+      return obs.annotate(notFoundRes, {
+        error: {
+          code: 'RESOURCE_NOT_FOUND',
+          message: `Component "${requestData.selectedComponentId}" was not found in the provided architecture.`,
+        },
+      })
     }
   }
 
-  // 4. Resolve Cloudflare environment and instantiate Q&A engine
+  // 6. Resolve Cloudflare environment and instantiate Q&A engine
   let engine: ArchitectureQaEngine
   if (engineOverride) {
     engine = engineOverride
   } else {
     try {
-      const env = await resolveCloudflareEnv()
       engine = createProductionQaEngine(env)
     } catch (err) {
       if (err instanceof GenerationProviderError) {
         const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
-        return Response.json(
+        const errRes = applyRateLimitHeaders(
+          Response.json(
+            {
+              success: false,
+              error: {
+                code: err.code,
+                message: err.message,
+                statusCode,
+              },
+            },
+            {
+              status: statusCode,
+              headers: { 'Cache-Control': 'no-store' },
+            }
+          ),
+          rateLimitDecision
+        )
+
+        return obs.annotate(errRes, {
+          error: {
+            code: err.code,
+            message: err.message,
+            dependency: classifyDependency(err),
+          },
+        })
+      }
+
+      const internalRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: 'Failed to initialize architecture Q&A service.',
+              statusCode: 500,
+            },
+          },
+          {
+            status: 500,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(internalRes, {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Failed to initialize architecture Q&A service.',
+          dependency: 'runtime',
+        },
+      })
+    }
+  }
+
+  // 7. Execute Q&A reasoning pipeline
+  try {
+    const result = await engine.answer(requestData)
+
+    const successRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: true,
+          data: result,
+        },
+        {
+          status: 200,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
+    )
+
+    return obs.annotate(successRes)
+  } catch (err) {
+    if (err instanceof ComponentNotFoundError) {
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'RESOURCE_NOT_FOUND',
+              message: err.message,
+              statusCode: 404,
+            },
+          },
+          {
+            status: 404,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'RESOURCE_NOT_FOUND',
+          message: err.message,
+        },
+      })
+    }
+
+    if (err instanceof GenerationProviderError) {
+      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+      const errRes = applyRateLimitHeaders(
+        Response.json(
           {
             success: false,
             error: {
@@ -116,145 +281,129 @@ export async function handleQaRequest(
             status: statusCode,
             headers: { 'Cache-Control': 'no-store' },
           }
-        )
-      }
-
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: 'Failed to initialize architecture Q&A service.',
-            statusCode: 500,
-          },
-        },
-        {
-          status: 500,
-          headers: { 'Cache-Control': 'no-store' },
-        }
+        ),
+        rateLimitDecision
       )
-    }
-  }
 
-  // 5. Execute Q&A reasoning pipeline
-  try {
-    const result = await engine.answer(requestData)
-
-    return Response.json(
-      {
-        success: true,
-        data: result,
-      },
-      {
-        status: 200,
-        headers: { 'Cache-Control': 'no-store' },
-      }
-    )
-  } catch (err) {
-    if (err instanceof ComponentNotFoundError) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'RESOURCE_NOT_FOUND',
-            message: err.message,
-            statusCode: 404,
-          },
+      return obs.annotate(errRes, {
+        error: {
+          code: err.code,
+          message: err.message,
+          dependency: classifyDependency(err),
         },
-        {
-          status: 404,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (err instanceof GenerationProviderError) {
-      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: err.code,
-            message: err.message,
-            statusCode,
-          },
-        },
-        {
-          status: statusCode,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
+      })
     }
 
     if (err instanceof PromptContextOverflowError) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_INPUT',
-            message: err.message,
-            statusCode: 400,
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INVALID_INPUT',
+              message: err.message,
+              statusCode: 400,
+            },
           },
-        },
-        {
-          status: 400,
-          headers: { 'Cache-Control': 'no-store' },
-        }
+          {
+            status: 400,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
       )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INVALID_INPUT',
+          message: err.message,
+        },
+      })
     }
 
     if (err instanceof GenerationParsingError) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: `Generation model output error: ${err.message}`,
-            statusCode: 500,
-          },
-        },
-        {
-          status: 500,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (err instanceof ArchitectureValidationError) {
-      // Discriminator: Server-side model output schema violation vs client-side input validation failure
-      if (err.stage === 'output') {
-        return Response.json(
+      const errRes = applyRateLimitHeaders(
+        Response.json(
           {
             success: false,
             error: {
               code: 'INTERNAL_ERROR',
               message: `Generation model output error: ${err.message}`,
               statusCode: 500,
-              details: err.details,
             },
           },
           {
             status: 500,
             headers: { 'Cache-Control': 'no-store' },
           }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: err.message,
+          dependency: 'workers-ai',
+        },
+      })
+    }
+
+    if (err instanceof ArchitectureValidationError) {
+      if (err.stage === 'output') {
+        const errRes = applyRateLimitHeaders(
+          Response.json(
+            {
+              success: false,
+              error: {
+                code: 'INTERNAL_ERROR',
+                message: `Generation model output error: ${err.message}`,
+                statusCode: 500,
+                details: err.details,
+              },
+            },
+            {
+              status: 500,
+              headers: { 'Cache-Control': 'no-store' },
+            }
+          ),
+          rateLimitDecision
         )
+
+        return obs.annotate(errRes, {
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: err.message,
+            dependency: 'workers-ai',
+          },
+        })
       }
 
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_INPUT',
-            message: err.message,
-            statusCode: 400,
-            details: err.details,
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INVALID_INPUT',
+              message: err.message,
+              statusCode: 400,
+              details: err.details,
+            },
           },
-        },
-        {
-          status: 400,
-          headers: { 'Cache-Control': 'no-store' },
-        }
+          {
+            status: 400,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
       )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INVALID_INPUT',
+          message: err.message,
+        },
+      })
     }
 
     if (err instanceof GenerationError) {
@@ -268,35 +417,57 @@ export async function handleQaRequest(
           : err.code === 'INVALID_INPUT'
           ? 400
           : 500
-      return Response.json(
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: err.code,
+              message: err.message,
+              statusCode,
+            },
+          },
+          {
+            status: statusCode,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: err.code,
+          message: err.message,
+          dependency: classifyDependency(err),
+        },
+      })
+    }
+
+    const fatalRes = applyRateLimitHeaders(
+      Response.json(
         {
           success: false,
           error: {
-            code: err.code,
-            message: err.message,
-            statusCode,
+            code: 'INTERNAL_ERROR',
+            message: 'An unexpected error occurred during architecture Q&A.',
+            statusCode: 500,
           },
         },
         {
-          status: statusCode,
+          status: 500,
           headers: { 'Cache-Control': 'no-store' },
         }
-      )
-    }
-
-    return Response.json(
-      {
-        success: false,
-        error: {
-          code: 'INTERNAL_ERROR',
-          message: 'An unexpected error occurred during architecture Q&A.',
-          statusCode: 500,
-        },
-      },
-      {
-        status: 500,
-        headers: { 'Cache-Control': 'no-store' },
-      }
+      ),
+      rateLimitDecision
     )
+
+    return obs.annotate(fatalRes, {
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+        dependency: 'runtime',
+      },
+    })
   }
 }
