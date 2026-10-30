@@ -10,6 +10,7 @@
  */
 
 import ElkConstructor, { type ELK, type ElkNode, type ElkExtendedEdge } from 'elkjs/lib/elk.bundled.js'
+import { DOMAIN_LIMITS } from '../../domain/limits.ts'
 import type { ArchitectureEdge, ArchitectureNode, GraphLayoutOptions } from './types.ts'
 
 const DEFAULT_NODE_WIDTH = 240
@@ -76,6 +77,18 @@ export async function computeGraphLayout(
   // Edge case 1: Empty graph
   if (!nodes || nodes.length === 0) {
     return { nodes: [], edges: [] }
+  }
+
+  // Bounds check: Do not feed oversized graphs to ELK layout engine
+  if (nodes.length > DOMAIN_LIMITS.MAX_GRAPH_NODES) {
+    throw new Error(
+      `Graph node count (${nodes.length}) exceeds maximum layout limit of ${DOMAIN_LIMITS.MAX_GRAPH_NODES}`
+    )
+  }
+  if (edges.length > DOMAIN_LIMITS.MAX_GRAPH_EDGES) {
+    throw new Error(
+      `Graph edge count (${edges.length}) exceeds maximum layout limit of ${DOMAIN_LIMITS.MAX_GRAPH_EDGES}`
+    )
   }
 
   // Edge case 2: Single node
