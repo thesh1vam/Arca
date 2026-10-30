@@ -1,8 +1,10 @@
 /**
- * Component Explanation Request Handler (Phase 8 / Phase 11.1)
+ * Component Explanation Request Handler (Phase 8 / Phase 11.1 / Phase 11.2 / Phase 11.3)
  *
  * Implements the edge handler logic for POST /api/component/explain,
- * supporting explainer injection for deterministic unit testing and error mapping verification.
+ * supporting explainer injection for deterministic unit testing, error mapping verification,
+ * structured observability (request correlation, latency measurement, Server-Timing),
+ * and proactive rate limiting to protect Workers AI / Vectorize / D1 resources.
  */
 
 import type { ExplainComponentRequest } from '../../../../contracts/explain.ts'
@@ -20,7 +22,14 @@ import {
   explainComponentRequestSchema,
   explainComponentResponseSchema,
 } from '../../../../validation/contracts.ts'
-
+import { classifyDependency, createResponseAnnotator } from '../../logger.ts'
+import {
+  applyRateLimitHeaders,
+  createRateLimitErrorResponse,
+  RATE_LIMIT_CONFIGS,
+  resolveRateLimiter,
+  type RateLimiter,
+} from '../../rate-limiter.ts'
 import { readBoundedJsonBody } from '../../request.ts'
 
 export function createProductionExplainer(env?: CloudflareEnv): ComponentExplainer {
@@ -33,16 +42,48 @@ export function createProductionExplainer(env?: CloudflareEnv): ComponentExplain
 
 export async function handleExplainRequest(
   request: Request,
-  explainerOverride?: ComponentExplainer
+  explainerOverride?: ComponentExplainer,
+  rateLimiterOverride?: RateLimiter
 ): Promise<Response> {
-  // 1. Bounded body consumption & JSON parsing (100 KB limit)
+  const obs = createResponseAnnotator(request, '/api/component/explain')
+
+  // 1. Resolve Cloudflare environment
+  let env: CloudflareEnv | undefined
+  try {
+    env = await resolveCloudflareEnv()
+  } catch {
+    // Non-fatal; env will be undefined
+  }
+
+  // 2. Proactive rate limiting check (before body parsing & compute)
+  const limiter = resolveRateLimiter(env, rateLimiterOverride)
+  const rateLimitDecision = await limiter.check(request, RATE_LIMIT_CONFIGS.componentExplain)
+
+  if (!rateLimitDecision.allowed) {
+    const errorResponse = createRateLimitErrorResponse(rateLimitDecision)
+    return obs.annotate(errorResponse, {
+      error: {
+        code: 'RATE_LIMITED',
+        message: `Rate limit exceeded. Retry after ${rateLimitDecision.retryAfterSeconds}s`,
+      },
+    })
+  }
+
+  // 3. Bounded body consumption & JSON parsing (100 KB limit)
   const bodyResult = await readBoundedJsonBody(request)
   if (!bodyResult.success) {
-    return bodyResult.response
+    const status = bodyResult.response.status
+    const annotated = applyRateLimitHeaders(bodyResult.response, rateLimitDecision)
+    return obs.annotate(annotated, {
+      error: {
+        code: 'INVALID_INPUT',
+        message: `Request body rejected with HTTP ${status}`,
+      },
+    })
   }
   const body = bodyResult.data
 
-  // 2. Validate request payload against canonical schema
+  // 4. Validate request payload against canonical schema
   const validation = explainComponentRequestSchema.safeParse(body)
   if (!validation.success) {
     const details = validation.error.issues.map((i) => ({
@@ -51,47 +92,67 @@ export async function handleExplainRequest(
       code: i.code,
     }))
 
-    return Response.json(
-      {
-        success: false,
-        error: {
-          code: 'INVALID_INPUT',
-          message: 'Invalid component explanation request payload.',
-          statusCode: 400,
-          details,
+    const errRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'INVALID_INPUT',
+            message: 'Invalid component explanation request payload.',
+            statusCode: 400,
+            details,
+          },
         },
-      },
-      {
-        status: 400,
-        headers: { 'Cache-Control': 'no-store' },
-      }
+        {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
     )
+
+    return obs.annotate(errRes, {
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Invalid component explanation request payload.',
+      },
+    })
   }
 
   const requestData = validation.data as ExplainComponentRequest
 
-  // 3. Verify component existence in the provided architecture
+  // 5. Verify component existence in the provided architecture
   const targetComponent = requestData.architecture.components.find(
     (c) => c.id === requestData.componentId
   )
   if (!targetComponent) {
-    return Response.json(
-      {
-        success: false,
-        error: {
-          code: 'RESOURCE_NOT_FOUND',
-          message: `Component "${requestData.componentId}" was not found in the provided architecture.`,
-          statusCode: 404,
+    const notFoundRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'RESOURCE_NOT_FOUND',
+            message: `Component "${requestData.componentId}" was not found in the provided architecture.`,
+            statusCode: 404,
+          },
         },
-      },
-      {
-        status: 404,
-        headers: { 'Cache-Control': 'no-store' },
-      }
+        {
+          status: 404,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
     )
+
+    return obs.annotate(notFoundRes, {
+      error: {
+        code: 'RESOURCE_NOT_FOUND',
+        message: `Component "${requestData.componentId}" was not found in the provided architecture.`,
+      },
+    })
   }
 
-  // 4. Fast-path: Reuse existing architecture context if sufficient (Subphase 8.2)
+  // 6. Fast-path: Reuse existing architecture context if sufficient (Subphase 8.2)
   if (!requestData.forceGeneration && ComponentExplainer.canReuseArchitectureContext(targetComponent, requestData)) {
     try {
       const result = ComponentExplainer.buildExplanationFromArchitectureContext(
@@ -100,25 +161,231 @@ export async function handleExplainRequest(
         requestData.focus ?? 'overview'
       )
       const validated = explainComponentResponseSchema.parse(result)
-      return Response.json(
+      const successRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: true,
+            data: validated,
+          },
+          {
+            status: 200,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(successRes)
+    } catch (err) {
+      if (err instanceof ArchitectureValidationError) {
+        if (err.stage === 'output') {
+          const errRes = applyRateLimitHeaders(
+            Response.json(
+              {
+                success: false,
+                error: {
+                  code: 'INTERNAL_ERROR',
+                  message: `Synthesized explanation error: ${err.message}`,
+                  statusCode: 500,
+                  details: err.details,
+                },
+              },
+              {
+                status: 500,
+                headers: { 'Cache-Control': 'no-store' },
+              }
+            ),
+            rateLimitDecision
+          )
+
+          return obs.annotate(errRes, {
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: err.message,
+              dependency: 'runtime',
+            },
+          })
+        }
+
+        const errRes = applyRateLimitHeaders(
+          Response.json(
+            {
+              success: false,
+              error: {
+                code: 'INVALID_INPUT',
+                message: err.message,
+                statusCode: 400,
+                details: err.details,
+              },
+            },
+            {
+              status: 400,
+              headers: { 'Cache-Control': 'no-store' },
+            }
+          ),
+          rateLimitDecision
+        )
+
+        return obs.annotate(errRes, {
+          error: {
+            code: 'INVALID_INPUT',
+            message: err.message,
+          },
+        })
+      }
+      throw err
+    }
+  }
+
+  // 7. Otherwise, resolve Cloudflare environment and instantiate explainer (or use test override)
+  let explainer: ComponentExplainer
+  if (explainerOverride) {
+    explainer = explainerOverride
+  } else {
+    try {
+      explainer = createProductionExplainer(env)
+    } catch (err) {
+      if (err instanceof GenerationProviderError) {
+        const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+        const errRes = applyRateLimitHeaders(
+          Response.json(
+            {
+              success: false,
+              error: {
+                code: err.code,
+                message: err.message,
+                statusCode,
+              },
+            },
+            {
+              status: statusCode,
+              headers: { 'Cache-Control': 'no-store' },
+            }
+          ),
+          rateLimitDecision
+        )
+
+        return obs.annotate(errRes, {
+          error: {
+            code: err.code,
+            message: err.message,
+            dependency: classifyDependency(err),
+          },
+        })
+      }
+
+      const internalRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: 'Failed to initialize explanation service.',
+              statusCode: 500,
+            },
+          },
+          {
+            status: 500,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(internalRes, {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Failed to initialize explanation service.',
+          dependency: 'runtime',
+        },
+      })
+    }
+  }
+
+  // 8. Execute explanation pipeline
+  try {
+    const result = await explainer.explain(requestData)
+
+    const successRes = applyRateLimitHeaders(
+      Response.json(
         {
           success: true,
-          data: validated,
+          data: result,
         },
         {
           status: 200,
           headers: { 'Cache-Control': 'no-store' },
         }
+      ),
+      rateLimitDecision
+    )
+
+    return obs.annotate(successRes)
+  } catch (err) {
+    if (err instanceof ComponentNotFoundError) {
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'RESOURCE_NOT_FOUND',
+              message: err.message,
+              statusCode: 404,
+            },
+          },
+          {
+            status: 404,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
       )
-    } catch (err) {
-      if (err instanceof ArchitectureValidationError) {
-        if (err.stage === 'output') {
-          return Response.json(
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'RESOURCE_NOT_FOUND',
+          message: err.message,
+        },
+      })
+    }
+
+    if (err instanceof GenerationParsingError) {
+      const errRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: `Generation model output error: ${err.message}`,
+              statusCode: 500,
+            },
+          },
+          {
+            status: 500,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: err.message,
+          dependency: 'workers-ai',
+        },
+      })
+    }
+
+    if (err instanceof ArchitectureValidationError) {
+      if (err.stage === 'output') {
+        const errRes = applyRateLimitHeaders(
+          Response.json(
             {
               success: false,
               error: {
                 code: 'INTERNAL_ERROR',
-                message: `Synthesized explanation error: ${err.message}`,
+                message: `Generation model output error: ${err.message}`,
                 statusCode: 500,
                 details: err.details,
               },
@@ -127,10 +394,21 @@ export async function handleExplainRequest(
               status: 500,
               headers: { 'Cache-Control': 'no-store' },
             }
-          )
-        }
+          ),
+          rateLimitDecision
+        )
 
-        return Response.json(
+        return obs.annotate(errRes, {
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: err.message,
+            dependency: 'workers-ai',
+          },
+        })
+      }
+
+      const errRes = applyRateLimitHeaders(
+        Response.json(
           {
             success: false,
             error: {
@@ -144,24 +422,22 @@ export async function handleExplainRequest(
             status: 400,
             headers: { 'Cache-Control': 'no-store' },
           }
-        )
-      }
-      throw err
-    }
-  }
+        ),
+        rateLimitDecision
+      )
 
-  // 5. Otherwise, resolve Cloudflare environment and instantiate explainer (or use test override)
-  let explainer: ComponentExplainer
-  if (explainerOverride) {
-    explainer = explainerOverride
-  } else {
-    try {
-      const env = await resolveCloudflareEnv()
-      explainer = createProductionExplainer(env)
-    } catch (err) {
-      if (err instanceof GenerationProviderError) {
-        const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
-        return Response.json(
+      return obs.annotate(errRes, {
+        error: {
+          code: 'INVALID_INPUT',
+          message: err.message,
+        },
+      })
+    }
+
+    if (err instanceof GenerationProviderError) {
+      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+      const errRes = applyRateLimitHeaders(
+        Response.json(
           {
             success: false,
             error: {
@@ -174,142 +450,43 @@ export async function handleExplainRequest(
             status: statusCode,
             headers: { 'Cache-Control': 'no-store' },
           }
-        )
-      }
-
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: 'Failed to initialize explanation service.',
-            statusCode: 500,
-          },
-        },
-        {
-          status: 500,
-          headers: { 'Cache-Control': 'no-store' },
-        }
+        ),
+        rateLimitDecision
       )
-    }
-  }
 
-  // 6. Execute explanation pipeline
-  try {
-    const result = await explainer.explain(requestData)
-
-    return Response.json(
-      {
-        success: true,
-        data: result,
-      },
-      {
-        status: 200,
-        headers: { 'Cache-Control': 'no-store' },
-      }
-    )
-  } catch (err) {
-    if (err instanceof ComponentNotFoundError) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'RESOURCE_NOT_FOUND',
-            message: err.message,
-            statusCode: 404,
-          },
-        },
-        {
-          status: 404,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (err instanceof GenerationParsingError) {
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: `Generation model output error: ${err.message}`,
-            statusCode: 500,
-          },
-        },
-        {
-          status: 500,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (err instanceof ArchitectureValidationError) {
-      if (err.stage === 'output') {
-        return Response.json(
-          {
-            success: false,
-            error: {
-              code: 'INTERNAL_ERROR',
-              message: `Generation model output error: ${err.message}`,
-              statusCode: 500,
-              details: err.details,
-            },
-          },
-          {
-            status: 500,
-            headers: { 'Cache-Control': 'no-store' },
-          }
-        )
-      }
-
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_INPUT',
-            message: err.message,
-            statusCode: 400,
-            details: err.details,
-          },
-        },
-        {
-          status: 400,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    if (err instanceof GenerationProviderError) {
-      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
-      return Response.json(
-        {
-          success: false,
-          error: {
-            code: err.code,
-            message: err.message,
-            statusCode,
-          },
-        },
-        {
-          status: statusCode,
-          headers: { 'Cache-Control': 'no-store' },
-        }
-      )
-    }
-
-    return Response.json(
-      {
-        success: false,
+      return obs.annotate(errRes, {
         error: {
-          code: 'INTERNAL_ERROR',
-          message: 'An unexpected error occurred during component explanation.',
-          statusCode: 500,
+          code: err.code,
+          message: err.message,
+          dependency: classifyDependency(err),
         },
-      },
-      {
-        status: 500,
-        headers: { 'Cache-Control': 'no-store' },
-      }
+      })
+    }
+
+    const fatalRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'An unexpected error occurred during component explanation.',
+            statusCode: 500,
+          },
+        },
+        {
+          status: 500,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
     )
+
+    return obs.annotate(fatalRes, {
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+        dependency: 'runtime',
+      },
+    })
   }
 }
