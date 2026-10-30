@@ -9,13 +9,16 @@
  */
 
 // Requirements
-export * from './requirements'
+export * from './requirements.ts'
 
 // Citations
-export * from './citation'
+export * from './citation.ts'
 
 // Architecture & Graph Model
-export * from './architecture'
+export * from './architecture.ts'
 
 // Q&A Model
-export * from './qa'
+export * from './qa.ts'
+
+// Resource & Complexity Limits
+export * from './limits.ts'
