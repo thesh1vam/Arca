@@ -181,6 +181,13 @@ export async function parseApiResponse<T>(
         ? errorObj.statusCode
         : res.status || 500
 
+    const retryAfterHeader = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null
+    const parsedHeaderSeconds = retryAfterHeader ? Number(retryAfterHeader.trim()) : undefined
+    const validHeaderSeconds =
+      typeof parsedHeaderSeconds === 'number' && Number.isSafeInteger(parsedHeaderSeconds) && parsedHeaderSeconds > 0
+        ? parsedHeaderSeconds
+        : undefined
+
     return {
       success: false,
       error: {
@@ -189,19 +196,29 @@ export async function parseApiResponse<T>(
         statusCode,
         details: Array.isArray(errorObj.details) ? errorObj.details : undefined,
         retryAfterSeconds:
-          typeof errorObj.retryAfterSeconds === 'number' ? errorObj.retryAfterSeconds : undefined,
+          typeof errorObj.retryAfterSeconds === 'number'
+            ? errorObj.retryAfterSeconds
+            : validHeaderSeconds,
       },
     }
   }
 
   // Arbitrary JSON that does not match expected envelope shape
   const fallback = getStatusFallback(res.status, fallbackMessage)
+  const retryAfterHeader = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null
+  const parsedHeaderSeconds = retryAfterHeader ? Number(retryAfterHeader.trim()) : undefined
+  const validHeaderSeconds =
+    typeof parsedHeaderSeconds === 'number' && Number.isSafeInteger(parsedHeaderSeconds) && parsedHeaderSeconds > 0
+      ? parsedHeaderSeconds
+      : undefined
+
   return {
     success: false,
     error: {
       code: fallback.code,
       message: fallback.message,
       statusCode: res.status || 500,
+      retryAfterSeconds: validHeaderSeconds,
     },
   }
 }
