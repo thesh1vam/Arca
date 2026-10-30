@@ -48,6 +48,7 @@ export interface ComponentExplainerDependencies {
 export interface ExplainExecutionOptions {
   /** If true, bypasses architecture context reuse and forces live retrieval + LLM synthesis */
   readonly forceGeneration?: boolean
+  readonly signal?: AbortSignal
 }
 
 /**
@@ -300,6 +301,12 @@ export class ComponentExplainer {
       return cachedResponse
     }
 
+    if (options?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
     // 4. Construct focused semantic retrieval query
     const queryText = buildRetrievalQueryForComponent(targetComponent, architecture, focus, query)
     let retrievalResult: RetrievalResult
@@ -326,6 +333,12 @@ export class ComponentExplainer {
       )
     }
 
+    if (options?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
     // 5. Construct grounded explanation prompt
     const prompt = buildExplanationPrompt(
       targetComponent,
@@ -336,7 +349,9 @@ export class ComponentExplainer {
     )
 
     // 6. Invoke Workers AI text generation provider
-    const rawOutput = await this.generationProvider.generate(prompt)
+    const rawOutput = await this.generationProvider.generate(prompt, {
+      signal: options?.signal,
+    })
 
     // 7. Parse model output (JSON object or fallback to direct markdown)
     let explanationText = ''
