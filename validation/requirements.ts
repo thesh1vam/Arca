@@ -14,7 +14,9 @@ import type {
   RequirementPriority,
   Requirements,
   SystemConstraint,
-} from '@/domain'
+} from '../domain/index.ts'
+
+import { DOMAIN_LIMITS } from '../domain/index.ts'
 
 /**
  * Validation schema for requirement priority levels.
@@ -30,8 +32,11 @@ export const requirementPrioritySchema: z.ZodType<RequirementPriority> = z.enum(
  * Validation schema for an individual functional requirement.
  */
 export const functionalRequirementSchema: z.ZodType<FunctionalRequirement> = z.object({
-  id: z.string().min(1, 'Functional requirement id cannot be empty'),
-  description: z.string().min(1, 'Functional requirement description cannot be empty'),
+  id: z.string().min(1, 'Functional requirement id cannot be empty').max(100),
+  description: z
+    .string()
+    .min(1, 'Functional requirement description cannot be empty')
+    .max(DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS, `Functional requirement description cannot exceed ${DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS} characters`),
   priority: requirementPrioritySchema.optional(),
 })
 
@@ -55,10 +60,13 @@ export const nonFunctionalCategorySchema: z.ZodType<NonFunctionalCategory> = z.e
  * Validation schema for non-functional system attributes.
  */
 export const nonFunctionalRequirementSchema: z.ZodType<NonFunctionalRequirement> = z.object({
-  id: z.string().min(1, 'Non-functional requirement id cannot be empty'),
+  id: z.string().min(1, 'Non-functional requirement id cannot be empty').max(100),
   category: nonFunctionalCategorySchema,
-  description: z.string().min(1, 'Non-functional requirement description cannot be empty'),
-  target: z.string().optional(),
+  description: z
+    .string()
+    .min(1, 'Non-functional requirement description cannot be empty')
+    .max(DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS, `Non-functional requirement description cannot exceed ${DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS} characters`),
+  target: z.string().max(500).optional(),
 })
 
 /**
@@ -77,8 +85,11 @@ export const constraintCategorySchema: z.ZodType<ConstraintCategory> = z.enum([
  * Validation schema for an immutable system constraint.
  */
 export const systemConstraintSchema: z.ZodType<SystemConstraint> = z.object({
-  id: z.string().min(1, 'System constraint id cannot be empty'),
-  description: z.string().min(1, 'System constraint description cannot be empty'),
+  id: z.string().min(1, 'System constraint id cannot be empty').max(100),
+  description: z
+    .string()
+    .min(1, 'System constraint description cannot be empty')
+    .max(DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS, `System constraint description cannot exceed ${DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS} characters`),
   category: constraintCategorySchema.optional(),
 })
 
@@ -86,13 +97,31 @@ export const systemConstraintSchema: z.ZodType<SystemConstraint> = z.object({
  * Canonical Requirements validation schema.
  */
 export const requirementsSchema: z.ZodType<Requirements> = z.object({
-  id: z.string().min(1, 'Requirements id cannot be empty'),
-  systemName: z.string().min(1, 'System name cannot be empty'),
-  description: z.string().min(1, 'System description cannot be empty'),
-  functionalRequirements: z.array(functionalRequirementSchema),
-  nonFunctionalRequirements: z.array(nonFunctionalRequirementSchema),
-  constraints: z.array(systemConstraintSchema),
-  assumptions: z.array(z.string()),
+  id: z.string().min(1, 'Requirements id cannot be empty').max(100),
+  systemName: z
+    .string()
+    .min(1, 'System name cannot be empty')
+    .max(DOMAIN_LIMITS.MAX_SYSTEM_NAME_CHARS, `System name cannot exceed ${DOMAIN_LIMITS.MAX_SYSTEM_NAME_CHARS} characters`),
+  description: z
+    .string()
+    .min(1, 'System description cannot be empty')
+    .max(DOMAIN_LIMITS.MAX_SYSTEM_DESCRIPTION_CHARS, `System description cannot exceed ${DOMAIN_LIMITS.MAX_SYSTEM_DESCRIPTION_CHARS} characters`),
+  functionalRequirements: z
+    .array(functionalRequirementSchema)
+    .max(DOMAIN_LIMITS.MAX_FUNCTIONAL_REQUIREMENTS_COUNT, `Functional requirements cannot exceed ${DOMAIN_LIMITS.MAX_FUNCTIONAL_REQUIREMENTS_COUNT}`),
+  nonFunctionalRequirements: z
+    .array(nonFunctionalRequirementSchema)
+    .max(DOMAIN_LIMITS.MAX_NON_FUNCTIONAL_REQUIREMENTS_COUNT, `Non-functional requirements cannot exceed ${DOMAIN_LIMITS.MAX_NON_FUNCTIONAL_REQUIREMENTS_COUNT}`),
+  constraints: z
+    .array(systemConstraintSchema)
+    .max(DOMAIN_LIMITS.MAX_CONSTRAINTS_COUNT, `Constraints cannot exceed ${DOMAIN_LIMITS.MAX_CONSTRAINTS_COUNT}`),
+  assumptions: z
+    .array(
+      z
+        .string()
+        .max(DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS, `Assumption cannot exceed ${DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS} characters`)
+    )
+    .max(DOMAIN_LIMITS.MAX_ASSUMPTIONS_COUNT, `Assumptions cannot exceed ${DOMAIN_LIMITS.MAX_ASSUMPTIONS_COUNT}`),
   rawInput: z.string().optional(),
   createdAt: z.number().optional(),
 })
