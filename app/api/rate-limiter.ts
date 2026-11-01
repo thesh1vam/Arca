@@ -71,6 +71,31 @@ export const RATE_LIMIT_CONFIGS = {
  * - Sanitizes client keys to prevent unbounded memory growth.
  * - Never returns raw personal identifiers in log events or client responses.
  */
+/**
+ * Detects whether the current process is running in an explicit test environment.
+ * Production runtimes with Node compatibility (e.g., nodejs_compat or OpenNext)
+ * MUST NEVER be classified as tests.
+ */
+export function isTestEnvironment(): boolean {
+  if (typeof process === 'undefined') return false
+  if (process.env.NODE_ENV === 'production') return false
+  if (process.env.NODE_ENV === 'test' || process.env.ARCA_TEST === 'true') return true
+  if (process.execArgv?.some((arg) => arg.includes('--test'))) return true
+  if (process.argv?.some((arg) => arg.includes('--test') || /\.test\.[cm]?[jt]sx?$/.test(arg))) return true
+  return false
+}
+
+/**
+ * Derives a privacy-safe rate limiting key for an incoming request.
+ *
+ * Attribution hierarchy:
+ * 1. Cloudflare Edge: Uses trusted 'cf-connecting-ip' header when present and valid IPv4/IPv6.
+ * 2. Explicit Test Suite: In unit tests (isTestEnvironment()), permits X-Forwarded-For or
+ *    assigns isolated keys so concurrent test suites without IP headers do not exhaust limits.
+ * 3. Restrictive Anonymous Fallback: In all other environments (including production without
+ *    cf-connecting-ip), falls back to `${route}:anonymous`. All unauthenticated/unattributed
+ *    requests share this single bucket, aggressively throttling abuse.
+ */
 export function deriveClientKey(request: Request, route: string): string {
   // 1. Cloudflare Edge Trusted Header
   const cfIp = request.headers.get('cf-connecting-ip')
@@ -83,15 +108,8 @@ export function deriveClientKey(request: Request, route: string): string {
     return `${route}:anonymous`
   }
 
-  // 2. Local test & dev environments only
-  const isDevOrTest =
-    typeof process !== 'undefined' &&
-    (Boolean(process.versions?.node) ||
-      process.env.NODE_ENV === 'test' ||
-      process.env.NODE_ENV === 'development' ||
-      process.env.ARCA_TEST === 'true')
-
-  if (isDevOrTest) {
+  // 2. Explicit test environments only
+  if (isTestEnvironment()) {
     const xff = request.headers.get('x-forwarded-for')
     if (xff) {
       const firstIp = xff.split(',')[0].trim()
@@ -101,12 +119,12 @@ export function deriveClientKey(request: Request, route: string): string {
       return `${route}:anonymous`
     }
 
-    // In local unit testing environments where test runners execute dozens of tests
+    // In unit testing environments where test runners execute dozens of tests
     // without mock IP headers, isolate requests so unrelated tests don't exhaust limits.
     return `${route}:test-isolated-${crypto.randomUUID()}`
   }
 
-  // 3. Fallback for environments without trusted IP attribution
+  // 3. Restrictive fallback for production and non-test environments without trusted IP attribution
   return `${route}:anonymous`
 }
 
