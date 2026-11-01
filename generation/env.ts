@@ -92,7 +92,6 @@ export async function resolveCloudflareEnv(): Promise<CloudflareEnv> {
           const m = content.match(/oauth_token\s*=\s*"([^"]+)"/)
           if (m?.[1]) {
             merged.CLOUDFLARE_API_TOKEN = m[1]
-            if (!merged.CLOUDFLARE_ACCOUNT_ID) merged.CLOUDFLARE_ACCOUNT_ID = '4ac971b3753625c5d33dc597a81132e5'
           }
         }
       }
