@@ -237,6 +237,34 @@ export async function handleExplainRequest(
     }
   }
 
+  // Check for client cancellation before downstream retrieval and LLM generation
+  if (request.signal?.aborted) {
+    const abortRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'REQUEST_ABORTED',
+            message: 'Client cancelled the request.',
+            statusCode: 499,
+          },
+        },
+        {
+          status: 499,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
+    )
+
+    return obs.annotate(abortRes, {
+      error: {
+        code: 'REQUEST_ABORTED',
+        message: 'Client cancelled the request.',
+      },
+    })
+  }
+
   // 7. Otherwise, resolve Cloudflare environment and instantiate explainer (or use test override)
   let explainer: ComponentExplainer
   if (explainerOverride) {
@@ -304,7 +332,16 @@ export async function handleExplainRequest(
 
   // 8. Execute explanation pipeline
   try {
-    const result = await explainer.explain(requestData)
+    if (request.signal?.aborted) {
+      const abortErr = new Error('Client cancelled the request.')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
+    const result = await explainer.explain(requestData, {
+      forceGeneration: requestData.forceGeneration,
+      signal: request.signal,
+    })
 
     const successRes = applyRateLimitHeaders(
       Response.json(
@@ -322,6 +359,33 @@ export async function handleExplainRequest(
 
     return obs.annotate(successRes)
   } catch (err) {
+    if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      const abortRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'REQUEST_ABORTED',
+              message: 'Client cancelled the request.',
+              statusCode: 499,
+            },
+          },
+          {
+            status: 499,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(abortRes, {
+        error: {
+          code: 'REQUEST_ABORTED',
+          message: 'Client cancelled the request.',
+        },
+      })
+    }
+
     if (err instanceof ComponentNotFoundError) {
       const errRes = applyRateLimitHeaders(
         Response.json(
