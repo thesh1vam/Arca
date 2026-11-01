@@ -179,6 +179,8 @@ export function createResponseAnnotator(
       let finalResponse: Response
       try {
         response.headers.set('X-Request-Id', requestId)
+        response.headers.set('X-Content-Type-Options', 'nosniff')
+        response.headers.set('X-Frame-Options', 'DENY')
         if (serverTiming) {
           response.headers.set('Server-Timing', serverTiming)
         }
@@ -186,6 +188,8 @@ export function createResponseAnnotator(
       } catch {
         const headers = new Headers(response.headers)
         headers.set('X-Request-Id', requestId)
+        headers.set('X-Content-Type-Options', 'nosniff')
+        headers.set('X-Frame-Options', 'DENY')
         if (serverTiming) {
           headers.set('Server-Timing', serverTiming)
         }
