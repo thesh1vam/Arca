@@ -119,6 +119,34 @@ export async function handleGenerateRequest(
     })
   }
 
+  // Check for client cancellation before initializing downstream services
+  if (request.signal?.aborted) {
+    const abortRes = applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          error: {
+            code: 'REQUEST_ABORTED',
+            message: 'Client cancelled the request.',
+            statusCode: 499,
+          },
+        },
+        {
+          status: 499,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+      rateLimitDecision
+    )
+
+    return obs.annotate(abortRes, {
+      error: {
+        code: 'REQUEST_ABORTED',
+        message: 'Client cancelled the request.',
+      },
+    })
+  }
+
   // 5. Initialize generator with runtime Cloudflare bindings or test override
   let generator: ArchitectureGenerator
   if (generatorOverride) {
@@ -186,7 +214,16 @@ export async function handleGenerateRequest(
 
   // 6. Execute generation pipeline
   try {
-    const result = await generator.generate(validation.data as GenerateArchitectureRequest)
+    if (request.signal?.aborted) {
+      const abortErr = new Error('Client cancelled the request.')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
+    const result = await generator.generate(
+      validation.data as GenerateArchitectureRequest,
+      { signal: request.signal }
+    )
 
     const successResponse = applyRateLimitHeaders(
       Response.json(
@@ -204,6 +241,33 @@ export async function handleGenerateRequest(
 
     return obs.annotate(successResponse)
   } catch (err) {
+    if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      const abortRes = applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: {
+              code: 'REQUEST_ABORTED',
+              message: 'Client cancelled the request.',
+              statusCode: 499,
+            },
+          },
+          {
+            status: 499,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        ),
+        rateLimitDecision
+      )
+
+      return obs.annotate(abortRes, {
+        error: {
+          code: 'REQUEST_ABORTED',
+          message: 'Client cancelled the request.',
+        },
+      })
+    }
+
     if (err instanceof GenerationParsingError) {
       const errRes = applyRateLimitHeaders(
         Response.json(
