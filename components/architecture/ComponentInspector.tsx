@@ -16,10 +16,11 @@ import type {
 } from '@/contracts/explain'
 import type { Architecture, ArchitectureComponent } from '@/domain/architecture'
 import type { Citation } from '@/domain/citation'
+import { sanitizeCitationUrl } from '@/utils/url'
 
 function getCanonicalUrl(cite: Citation): string | undefined {
   const url = cite.metadata?.canonicalUrl ?? cite.metadata?.canonical_url
-  return typeof url === 'string' && url.length > 0 ? url : undefined
+  return sanitizeCitationUrl(url)
 }
 
 function getLicensingTier(cite: Citation): string | undefined {

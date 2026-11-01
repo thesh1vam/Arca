@@ -14,12 +14,13 @@ import { parseApiResponse, isAbortError, getSafeErrorMessage } from '@/utils/api
 import type { QaRequest, QaResponse } from '@/contracts/qa'
 import type { Architecture } from '@/domain/architecture'
 import type { Citation } from '@/domain/citation'
+import { sanitizeCitationUrl } from '@/utils/url'
 import { useQaState } from '@/state'
 import { createErrorRequest, createPendingRequest, createSuccessRequest } from '@/state/request'
 
 function getCanonicalUrl(cite: Citation): string | undefined {
   const url = cite.metadata?.canonicalUrl ?? cite.metadata?.canonical_url
-  return typeof url === 'string' && url.length > 0 ? url : undefined
+  return sanitizeCitationUrl(url)
 }
 
 function renderFormattedText(text: string, citations?: readonly Citation[]) {
