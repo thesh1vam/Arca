@@ -61,6 +61,11 @@ export function getStatusFallback(
         code: 'INVALID_INPUT',
         message: 'Request payload is too large. Please shorten your prompt or architecture.',
       }
+    case 415:
+      return {
+        code: 'INVALID_INPUT',
+        message: fallbackMessage || 'Unsupported media type. Please provide application/json.',
+      }
     case 429:
       return {
         code: 'RATE_LIMITED',

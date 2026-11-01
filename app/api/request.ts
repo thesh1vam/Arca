@@ -22,7 +22,50 @@ export async function readBoundedJsonBody<T = unknown>(
   request: Request,
   maxBytes: number = MAX_REQUEST_BODY_BYTES
 ): Promise<BoundedBodyResult<T>> {
-  // 1. Fast-path: Check declared Content-Length header if present
+  // 1. Content-Type Header Verification (Phase 11.4 Pass 2B)
+  const contentType = request.headers.get('content-type')
+  if (!contentType) {
+    return {
+      success: false,
+      response: Response.json(
+        {
+          success: false,
+          error: {
+            code: 'INVALID_INPUT',
+            message: 'Missing Content-Type header. Expected application/json.',
+            statusCode: 415,
+          },
+        },
+        {
+          status: 415,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+    }
+  }
+
+  const mimeType = contentType.split(';')[0]?.trim().toLowerCase()
+  if (mimeType !== 'application/json') {
+    return {
+      success: false,
+      response: Response.json(
+        {
+          success: false,
+          error: {
+            code: 'INVALID_INPUT',
+            message: `Unsupported Content-Type "${contentType}". Expected application/json.`,
+            statusCode: 415,
+          },
+        },
+        {
+          status: 415,
+          headers: { 'Cache-Control': 'no-store' },
+        }
+      ),
+    }
+  }
+
+  // 2. Fast-path: Check declared Content-Length header if present
   const contentLengthHeader = request.headers.get('content-length')
   if (contentLengthHeader !== null) {
     const trimmed = contentLengthHeader.trim()
