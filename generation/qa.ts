@@ -53,7 +53,16 @@ export class ArchitectureQaEngine {
   /**
    * Evaluates an architecture-aware question and generates a grounded technical answer.
    */
-  async answer(request: QaRequest): Promise<QaResponse> {
+  async answer(
+    request: QaRequest,
+    options?: { signal?: AbortSignal }
+  ): Promise<QaResponse> {
+    if (options?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
     // 1. Validate request payload against canonical Zod schema
     const requestValidation = qaRequestSchema.safeParse(request)
     if (!requestValidation.success) {
@@ -76,6 +85,12 @@ export class ArchitectureQaEngine {
         throw new ComponentNotFoundError(selectedComponentId)
       }
       selectedComponent = found
+    }
+
+    if (options?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
     }
 
     // 3. Construct focused semantic retrieval query
@@ -104,6 +119,12 @@ export class ArchitectureQaEngine {
       )
     }
 
+    if (options?.signal?.aborted) {
+      const abortErr = new Error('This operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+
     // 4. Construct grounded system and user prompt
     const prompt = buildQaPrompt({
       question,
@@ -117,6 +138,7 @@ export class ArchitectureQaEngine {
     const rawOutput = await this.generationProvider.generate(prompt, {
       temperature: 0.2,
       maxTokens: 2048,
+      signal: options?.signal,
     })
 
     // 6. Defensive parsing of model response
