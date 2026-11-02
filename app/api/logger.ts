@@ -5,6 +5,8 @@
  * and Server-Timing header generation for Arca edge API routes.
  */
 
+import type { GenerationUsage } from '../../generation/types.ts'
+
 export interface StructuredLogEvent {
   readonly timestamp: string
   readonly requestId: string
@@ -14,6 +16,7 @@ export interface StructuredLogEvent {
   readonly statusCode: number
   readonly durationMs: number
   readonly timing?: Record<string, number>
+  readonly usage?: GenerationUsage
   readonly error?: {
     readonly code: string
     readonly message: string
@@ -28,6 +31,7 @@ export interface AnnotateOptions {
     readonly dependency?: 'd1' | 'vectorize' | 'workers-ai' | 'runtime'
   }
   readonly timings?: Record<string, number>
+  readonly usage?: GenerationUsage
 }
 
 export interface ResponseAnnotator {
@@ -200,6 +204,24 @@ export function createResponseAnnotator(
         })
       }
 
+      const safeUsage = options?.usage
+        ? {
+            model: typeof options.usage.model === 'string' ? options.usage.model : undefined,
+            promptTokens:
+              typeof options.usage.promptTokens === 'number'
+                ? options.usage.promptTokens
+                : undefined,
+            completionTokens:
+              typeof options.usage.completionTokens === 'number'
+                ? options.usage.completionTokens
+                : undefined,
+            totalTokens:
+              typeof options.usage.totalTokens === 'number'
+                ? options.usage.totalTokens
+                : undefined,
+          }
+        : undefined
+
       emitStructuredLog({
         timestamp: new Date().toISOString(),
         requestId,
@@ -209,6 +231,14 @@ export function createResponseAnnotator(
         statusCode: response.status,
         durationMs,
         timing: options?.timings,
+        usage:
+          safeUsage &&
+          (safeUsage.model !== undefined ||
+            safeUsage.promptTokens !== undefined ||
+            safeUsage.completionTokens !== undefined ||
+            safeUsage.totalTokens !== undefined)
+            ? safeUsage
+            : undefined,
         error: options?.error
           ? {
               code: options.error.code,
