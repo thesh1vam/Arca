@@ -654,7 +654,7 @@ test('SEC-07: CloudflareWorkersAIGenerationProvider preserves native inference e
     provider.generate({ systemPrompt: 'System', userPrompt: 'User' }),
     (err: unknown) => {
       assert.ok(err instanceof GenerationProviderError)
-      assert.equal((err as GenerationProviderError).code, 'RATE_LIMITED')
+      assert.equal((err as GenerationProviderError).code, 'UPSTREAM_RATE_LIMITED')
       return true
     }
   )
