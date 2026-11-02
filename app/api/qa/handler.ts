@@ -19,7 +19,7 @@ import {
   PromptContextOverflowError,
   resolveCloudflareEnv,
 } from '../../../generation/index.ts'
-import type { CloudflareEnv } from '../../../generation/index.ts'
+import type { CloudflareEnv, GenerationUsage } from '../../../generation/index.ts'
 import { qaRequestSchema } from '../../../validation/contracts.ts'
 import { classifyDependency, createResponseAnnotator } from '../logger.ts'
 import {
@@ -190,7 +190,18 @@ export async function handleQaRequest(
       engine = createProductionQaEngine(env)
     } catch (err) {
       if (err instanceof GenerationProviderError) {
-        const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+        const statusCode =
+          err.code === 'RATE_LIMITED' ||
+          err.code === 'UPSTREAM_RATE_LIMITED' ||
+          err.code === 'QUOTA_EXHAUSTED'
+            ? 429
+            : 503
+
+        const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+        if (err.retryAfterSeconds !== undefined && err.retryAfterSeconds > 0) {
+          headers['Retry-After'] = String(err.retryAfterSeconds)
+        }
+
         const errRes = applyRateLimitHeaders(
           Response.json(
             {
@@ -199,11 +210,13 @@ export async function handleQaRequest(
                 code: err.code,
                 message: err.message,
                 statusCode,
+                retryAfterSeconds: err.retryAfterSeconds,
+                resetEpochSeconds: err.resetEpochSeconds,
               },
             },
             {
               status: statusCode,
-              headers: { 'Cache-Control': 'no-store' },
+              headers,
             }
           ),
           rateLimitDecision
@@ -247,6 +260,7 @@ export async function handleQaRequest(
   }
 
   // 7. Execute Q&A reasoning pipeline
+  let capturedUsage: GenerationUsage | undefined
   try {
     if (request.signal?.aborted) {
       const abortErr = new Error('Client cancelled the request.')
@@ -254,7 +268,12 @@ export async function handleQaRequest(
       throw abortErr
     }
 
-    const result = await engine.answer(requestData, { signal: request.signal })
+    const result = await engine.answer(requestData, {
+      signal: request.signal,
+      onUsage: (usage) => {
+        capturedUsage = usage
+      },
+    })
 
     const successRes = applyRateLimitHeaders(
       Response.json(
@@ -270,7 +289,7 @@ export async function handleQaRequest(
       rateLimitDecision
     )
 
-    return obs.annotate(successRes)
+    return obs.annotate(successRes, { usage: capturedUsage })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       const abortRes = applyRateLimitHeaders(
@@ -327,7 +346,18 @@ export async function handleQaRequest(
     }
 
     if (err instanceof GenerationProviderError) {
-      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+      const statusCode =
+        err.code === 'RATE_LIMITED' ||
+        err.code === 'UPSTREAM_RATE_LIMITED' ||
+        err.code === 'QUOTA_EXHAUSTED'
+          ? 429
+          : 503
+
+      const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+      if (err.retryAfterSeconds !== undefined && err.retryAfterSeconds > 0) {
+        headers['Retry-After'] = String(err.retryAfterSeconds)
+      }
+
       const errRes = applyRateLimitHeaders(
         Response.json(
           {
@@ -336,11 +366,13 @@ export async function handleQaRequest(
               code: err.code,
               message: err.message,
               statusCode,
+              retryAfterSeconds: err.retryAfterSeconds,
+              resetEpochSeconds: err.resetEpochSeconds,
             },
           },
           {
             status: statusCode,
-            headers: { 'Cache-Control': 'no-store' },
+            headers,
           }
         ),
         rateLimitDecision
@@ -352,6 +384,7 @@ export async function handleQaRequest(
           message: err.message,
           dependency: classifyDependency(err),
         },
+        usage: capturedUsage,
       })
     }
 

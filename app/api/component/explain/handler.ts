@@ -17,7 +17,7 @@ import {
   GenerationProviderError,
   resolveCloudflareEnv,
 } from '../../../../generation/index.ts'
-import type { CloudflareEnv } from '../../../../generation/index.ts'
+import type { CloudflareEnv, GenerationUsage } from '../../../../generation/index.ts'
 import {
   explainComponentRequestSchema,
   explainComponentResponseSchema,
@@ -274,7 +274,18 @@ export async function handleExplainRequest(
       explainer = createProductionExplainer(env)
     } catch (err) {
       if (err instanceof GenerationProviderError) {
-        const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+        const statusCode =
+          err.code === 'RATE_LIMITED' ||
+          err.code === 'UPSTREAM_RATE_LIMITED' ||
+          err.code === 'QUOTA_EXHAUSTED'
+            ? 429
+            : 503
+
+        const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+        if (err.retryAfterSeconds !== undefined && err.retryAfterSeconds > 0) {
+          headers['Retry-After'] = String(err.retryAfterSeconds)
+        }
+
         const errRes = applyRateLimitHeaders(
           Response.json(
             {
@@ -283,11 +294,13 @@ export async function handleExplainRequest(
                 code: err.code,
                 message: err.message,
                 statusCode,
+                retryAfterSeconds: err.retryAfterSeconds,
+                resetEpochSeconds: err.resetEpochSeconds,
               },
             },
             {
               status: statusCode,
-              headers: { 'Cache-Control': 'no-store' },
+              headers,
             }
           ),
           rateLimitDecision
@@ -331,6 +344,7 @@ export async function handleExplainRequest(
   }
 
   // 8. Execute explanation pipeline
+  let capturedUsage: GenerationUsage | undefined
   try {
     if (request.signal?.aborted) {
       const abortErr = new Error('Client cancelled the request.')
@@ -341,6 +355,9 @@ export async function handleExplainRequest(
     const result = await explainer.explain(requestData, {
       forceGeneration: requestData.forceGeneration,
       signal: request.signal,
+      onUsage: (usage) => {
+        capturedUsage = usage
+      },
     })
 
     const successRes = applyRateLimitHeaders(
@@ -357,7 +374,7 @@ export async function handleExplainRequest(
       rateLimitDecision
     )
 
-    return obs.annotate(successRes)
+    return obs.annotate(successRes, { usage: capturedUsage })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       const abortRes = applyRateLimitHeaders(
@@ -499,7 +516,18 @@ export async function handleExplainRequest(
     }
 
     if (err instanceof GenerationProviderError) {
-      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+      const statusCode =
+        err.code === 'RATE_LIMITED' ||
+        err.code === 'UPSTREAM_RATE_LIMITED' ||
+        err.code === 'QUOTA_EXHAUSTED'
+          ? 429
+          : 503
+
+      const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+      if (err.retryAfterSeconds !== undefined && err.retryAfterSeconds > 0) {
+        headers['Retry-After'] = String(err.retryAfterSeconds)
+      }
+
       const errRes = applyRateLimitHeaders(
         Response.json(
           {
@@ -508,11 +536,13 @@ export async function handleExplainRequest(
               code: err.code,
               message: err.message,
               statusCode,
+              retryAfterSeconds: err.retryAfterSeconds,
+              resetEpochSeconds: err.resetEpochSeconds,
             },
           },
           {
             status: statusCode,
-            headers: { 'Cache-Control': 'no-store' },
+            headers,
           }
         ),
         rateLimitDecision
@@ -524,6 +554,7 @@ export async function handleExplainRequest(
           message: err.message,
           dependency: classifyDependency(err),
         },
+        usage: capturedUsage,
       })
     }
 

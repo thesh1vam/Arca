@@ -18,7 +18,7 @@ import {
   GenerationProviderError,
   resolveCloudflareEnv,
 } from '../../../../generation/index.ts'
-import type { CloudflareEnv } from '../../../../generation/index.ts'
+import type { CloudflareEnv, GenerationUsage } from '../../../../generation/index.ts'
 import { generateArchitectureRequestSchema } from '../../../../validation/contracts.ts'
 import { classifyDependency, createResponseAnnotator } from '../../logger.ts'
 import {
@@ -31,6 +31,51 @@ import {
 import { MAX_REQUEST_BODY_BYTES, readBoundedJsonBody } from '../../request.ts'
 
 export { MAX_REQUEST_BODY_BYTES }
+
+/**
+ * Safely aggregates GenerationUsage across multiple sequential inference calls
+ * (e.g., initial generation followed by self-connection repair).
+ *
+ * Rules:
+ * - Preserves the model identifier.
+ * - Sums promptTokens only if observed in all inference calls; otherwise undefined.
+ * - Sums completionTokens only if observed in all inference calls; otherwise undefined.
+ * - Sums totalTokens only if observed in all inference calls; otherwise undefined to
+ *   avoid presenting partial usage as a complete total.
+ * - Never fabricates token counts or replaces missing values with zero.
+ */
+export function accumulateUsage(
+  current: GenerationUsage | undefined,
+  next: GenerationUsage
+): GenerationUsage {
+  if (!current) {
+    return { ...next }
+  }
+
+  const model = current.model ?? next.model
+
+  const promptTokens =
+    typeof current.promptTokens === 'number' && typeof next.promptTokens === 'number'
+      ? current.promptTokens + next.promptTokens
+      : undefined
+
+  const completionTokens =
+    typeof current.completionTokens === 'number' && typeof next.completionTokens === 'number'
+      ? current.completionTokens + next.completionTokens
+      : undefined
+
+  const totalTokens =
+    typeof current.totalTokens === 'number' && typeof next.totalTokens === 'number'
+      ? current.totalTokens + next.totalTokens
+      : undefined
+
+  return {
+    model,
+    promptTokens,
+    completionTokens,
+    totalTokens,
+  }
+}
 
 export function createProductionGenerator(env?: CloudflareEnv): ArchitectureGenerator {
   const { retriever, generationProvider } = createInfrastructureProviders(env)
@@ -156,7 +201,18 @@ export async function handleGenerateRequest(
       generator = createProductionGenerator(env)
     } catch (err) {
       if (err instanceof GenerationProviderError) {
-        const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+        const statusCode =
+          err.code === 'RATE_LIMITED' ||
+          err.code === 'UPSTREAM_RATE_LIMITED' ||
+          err.code === 'QUOTA_EXHAUSTED'
+            ? 429
+            : 503
+
+        const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+        if (err.retryAfterSeconds !== undefined && err.retryAfterSeconds > 0) {
+          headers['Retry-After'] = String(err.retryAfterSeconds)
+        }
+
         const errRes = applyRateLimitHeaders(
           Response.json(
             {
@@ -165,11 +221,13 @@ export async function handleGenerateRequest(
                 code: err.code,
                 message: err.message,
                 statusCode,
+                retryAfterSeconds: err.retryAfterSeconds,
+                resetEpochSeconds: err.resetEpochSeconds,
               },
             },
             {
               status: statusCode,
-              headers: { 'Cache-Control': 'no-store' },
+              headers,
             }
           ),
           rateLimitDecision
@@ -213,6 +271,7 @@ export async function handleGenerateRequest(
   }
 
   // 6. Execute generation pipeline
+  let capturedUsage: GenerationUsage | undefined
   try {
     if (request.signal?.aborted) {
       const abortErr = new Error('Client cancelled the request.')
@@ -222,7 +281,12 @@ export async function handleGenerateRequest(
 
     const result = await generator.generate(
       validation.data as GenerateArchitectureRequest,
-      { signal: request.signal }
+      {
+        signal: request.signal,
+        onUsage: (usage) => {
+          capturedUsage = accumulateUsage(capturedUsage, usage)
+        },
+      }
     )
 
     const successResponse = applyRateLimitHeaders(
@@ -239,7 +303,7 @@ export async function handleGenerateRequest(
       rateLimitDecision
     )
 
-    return obs.annotate(successResponse)
+    return obs.annotate(successResponse, { usage: capturedUsage })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       const abortRes = applyRateLimitHeaders(
@@ -385,7 +449,18 @@ export async function handleGenerateRequest(
     }
 
     if (err instanceof GenerationProviderError) {
-      const statusCode = err.code === 'RATE_LIMITED' ? 429 : 503
+      const statusCode =
+        err.code === 'RATE_LIMITED' ||
+        err.code === 'UPSTREAM_RATE_LIMITED' ||
+        err.code === 'QUOTA_EXHAUSTED'
+          ? 429
+          : 503
+
+      const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+      if (err.retryAfterSeconds !== undefined && err.retryAfterSeconds > 0) {
+        headers['Retry-After'] = String(err.retryAfterSeconds)
+      }
+
       const errRes = applyRateLimitHeaders(
         Response.json(
           {
@@ -394,11 +469,13 @@ export async function handleGenerateRequest(
               code: err.code,
               message: err.message,
               statusCode,
+              retryAfterSeconds: err.retryAfterSeconds,
+              resetEpochSeconds: err.resetEpochSeconds,
             },
           },
           {
             status: statusCode,
-            headers: { 'Cache-Control': 'no-store' },
+            headers,
           }
         ),
         rateLimitDecision
@@ -410,6 +487,7 @@ export async function handleGenerateRequest(
           message: err.message,
           dependency: classifyDependency(err),
         },
+        usage: capturedUsage,
       })
     }
 
