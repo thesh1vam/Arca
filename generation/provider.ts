@@ -11,6 +11,7 @@ import type {
   GenerationPrompt,
   GenerationProvider,
   GenerationProviderOptions,
+  GenerationUsage,
   WorkersAIGenerationConfig,
 } from './types.ts'
 import { GenerationProviderError } from './types.ts'
@@ -19,6 +20,161 @@ export const DEFAULT_GENERATION_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fas
 export const DEFAULT_TIMEOUT_MS = 60000
 export const DEFAULT_MAX_TOKENS = 4096
 export const DEFAULT_TEMPERATURE = 0.1
+
+/**
+ * Calculates remaining seconds until the next 00:00 UTC boundary.
+ * Always returns at least 1 second.
+ */
+export function getSecondsUntilNextUtcMidnight(now: Date = new Date()): number {
+  const nextMidnight = new Date(
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() + 1,
+      0,
+      0,
+      0,
+      0
+    )
+  )
+  const remaining = Math.ceil((nextMidnight.getTime() - now.getTime()) / 1000)
+  return Math.max(1, remaining)
+}
+
+export const MAX_RETRY_AFTER_SECONDS = 604800 // 7 days (RFC 9110 reasonable bound)
+
+/**
+ * Parses numeric Retry-After duration in seconds from HTTP Headers or headers map.
+ * Supports both RFC 9110 formats:
+ * 1. Delta seconds (e.g., "25")
+ * 2. HTTP-date (e.g., "Sun, 01 Nov 2026 18:30:00 GMT")
+ *
+ * Rules:
+ * - Delta seconds must be positive (> 0).
+ * - HTTP-date is parsed with Date.parse and calculated from referenceTime (default: Date.now()).
+ * - Expired, past, zero, or negative durations return undefined.
+ * - Upper bound clamped to 604800 seconds (7 days) to avoid unreasonable retry values.
+ * - Malformed, non-numeric, or unparseable values return undefined (never invents retry durations).
+ */
+export function parseRetryAfter(
+  headers?: Headers | Record<string, string | null | undefined>,
+  referenceTime?: Date | number
+): number | undefined {
+  if (!headers) return undefined
+  let raw: string | null | undefined
+  if (typeof (headers as Headers).get === 'function') {
+    raw = (headers as Headers).get('retry-after')
+  } else {
+    raw =
+      (headers as Record<string, string | null | undefined>)['retry-after'] ??
+      (headers as Record<string, string | null | undefined>)['Retry-After']
+  }
+  if (!raw || typeof raw !== 'string') return undefined
+
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+
+  // 1. Delta-seconds format (1*DIGIT, e.g. "25", "120")
+  if (/^\d+$/.test(trimmed)) {
+    const val = Number.parseInt(trimmed, 10)
+    if (!Number.isFinite(val) || val <= 0) {
+      return undefined
+    }
+    return Math.min(val, MAX_RETRY_AFTER_SECONDS)
+  }
+
+  // 2. HTTP-date format (e.g. "Sun, 01 Nov 2026 18:30:00 GMT")
+  const parsedMs = Date.parse(trimmed)
+  if (!Number.isNaN(parsedMs)) {
+    const nowMs =
+      referenceTime instanceof Date
+        ? referenceTime.getTime()
+        : typeof referenceTime === 'number'
+          ? referenceTime
+          : Date.now()
+
+    const remainingSec = Math.ceil((parsedMs - nowMs) / 1000)
+    if (remainingSec <= 0) {
+      return undefined // Expired or past date
+    }
+    return Math.min(remainingSec, MAX_RETRY_AFTER_SECONDS)
+  }
+
+  return undefined
+}
+
+/**
+ * Safely extracts numeric token usage metadata and model identifier from Workers AI response payloads.
+ * Never logs or captures prompt text, retrieved context, or output tokens.
+ */
+export function extractResponseUsage(
+  res: unknown,
+  fallbackModel?: string
+): GenerationUsage | undefined {
+  if (!res || typeof res !== 'object') {
+    return undefined
+  }
+
+  const candidate =
+    ('usage' in res && res.usage && typeof res.usage === 'object'
+      ? (res.usage as Record<string, unknown>)
+      : null) ??
+    ('result' in res &&
+    res.result &&
+    typeof res.result === 'object' &&
+    'usage' in res.result &&
+    res.result.usage &&
+    typeof res.result.usage === 'object'
+      ? (res.result.usage as Record<string, unknown>)
+      : null)
+
+  if (!candidate) {
+    return undefined
+  }
+
+  const promptTokens =
+    typeof candidate.prompt_tokens === 'number'
+      ? candidate.prompt_tokens
+      : typeof candidate.promptTokens === 'number'
+        ? candidate.promptTokens
+        : undefined
+
+  const completionTokens =
+    typeof candidate.completion_tokens === 'number'
+      ? candidate.completion_tokens
+      : typeof candidate.completionTokens === 'number'
+        ? candidate.completionTokens
+        : undefined
+
+  const totalTokens =
+    typeof candidate.total_tokens === 'number'
+      ? candidate.total_tokens
+      : typeof candidate.totalTokens === 'number'
+        ? candidate.totalTokens
+        : typeof promptTokens === 'number' && typeof completionTokens === 'number'
+          ? promptTokens + completionTokens
+          : undefined
+
+  const model =
+    typeof (res as { model?: unknown }).model === 'string'
+      ? (res as { model: string }).model
+      : fallbackModel
+
+  if (
+    promptTokens === undefined &&
+    completionTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined
+  }
+
+  return {
+    model,
+    promptTokens,
+    completionTokens,
+    totalTokens,
+  }
+}
 
 /**
  * Normalizes text output from Cloudflare Workers AI responses.
@@ -84,12 +240,20 @@ export function extractResponseText(res: unknown): string {
 
 /**
  * Normalizes error messages and status codes from Cloudflare Workers AI.
- * Distinguishes rate limits and quota exhaustion (429/10016) from model deprecation (5028),
- * execution timeouts, network errors, and unexpected internal responses.
+ * Distinguishes:
+ * - QUOTA_EXHAUSTED: account-level daily Workers AI neuron limit exhausted.
+ *   Requires explicit evidence of daily / neuron quota exhaustion.
+ *   Calculates dynamic retry duration until 00:00 UTC reset.
+ * - UPSTREAM_RATE_LIMITED: temporary upstream Workers AI throttling (HTTP 429, error code 10016
+ *   with "Rate limit exceeded", or transient concurrency throttling).
+ *   Preserves valid upstream Retry-After if provided; never invents an arbitrary reset time.
+ * - SERVICE_UNAVAILABLE: model deprecation (5028), execution timeouts, network errors, 5xx outages,
+ *   or generic unrelated quota errors (e.g. D1, Vectorize, storage).
  */
 export function normalizeWorkersAiError(
   err: unknown,
-  httpStatus?: number
+  httpStatus?: number,
+  headers?: Headers | Record<string, string | null | undefined>
 ): GenerationProviderError {
   if (err instanceof Error && err.name === 'AbortError') {
     throw err
@@ -99,27 +263,124 @@ export function normalizeWorkersAiError(
     return err
   }
 
-  const rawMsg = err instanceof Error ? err.message : String(err)
-  const isRateLimit =
-    httpStatus === 429 ||
-    /rate\s*limit|quota\s*exceeded|10016/i.test(rawMsg)
+  let structuredCode: number | undefined
+  let structuredMessage: string | undefined
 
-  if (isRateLimit) {
+  if (err && typeof err === 'object') {
+    if ('code' in err && typeof (err as { code: unknown }).code === 'number') {
+      structuredCode = (err as { code: number }).code
+    }
+    if ('message' in err && typeof (err as { message: unknown }).message === 'string') {
+      structuredMessage = (err as { message: string }).message
+    }
+    if (
+      'errors' in err &&
+      Array.isArray((err as { errors: unknown }).errors) &&
+      (err as { errors: unknown[] }).errors.length > 0
+    ) {
+      const first = (err as { errors: unknown[] }).errors[0]
+      if (first && typeof first === 'object') {
+        if ('code' in first && typeof (first as { code: unknown }).code === 'number') {
+          structuredCode = (first as { code: number }).code
+        }
+        if ('message' in first && typeof (first as { message: unknown }).message === 'string') {
+          structuredMessage = (first as { message: string }).message
+        }
+      }
+    }
+  }
+
+  const rawMsg = err instanceof Error ? err.message : typeof err === 'string' ? err : String(err)
+
+  // Also extract structured error information embedded as JSON in rawMsg
+  if (!structuredCode && rawMsg.includes('{') && rawMsg.includes('}')) {
+    try {
+      const jsonStart = rawMsg.indexOf('{')
+      const jsonEnd = rawMsg.lastIndexOf('}')
+      if (jsonStart !== -1 && jsonEnd > jsonStart) {
+        const parsed = JSON.parse(rawMsg.slice(jsonStart, jsonEnd + 1))
+        if (parsed && typeof parsed === 'object') {
+          if ('code' in parsed && typeof parsed.code === 'number') {
+            structuredCode = parsed.code
+          }
+          if ('message' in parsed && typeof parsed.message === 'string') {
+            structuredMessage = parsed.message
+          }
+          if (
+            Array.isArray(parsed.errors) &&
+            parsed.errors.length > 0 &&
+            typeof parsed.errors[0] === 'object'
+          ) {
+            if (typeof parsed.errors[0].code === 'number') {
+              structuredCode = parsed.errors[0].code
+            }
+            if (typeof parsed.errors[0].message === 'string') {
+              structuredMessage = parsed.errors[0].message
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore JSON parse failures on arbitrary text
+    }
+  }
+
+  const combinedText = structuredMessage ? `${structuredMessage} ${rawMsg}` : rawMsg
+
+  // 1. Daily Quota Exhaustion (must have explicit daily or neuron quota/allowance evidence)
+  // Specific documented Cloudflare patterns:
+  // - "Daily quota exceeded for model @cf/meta/llama-3.3-70b-instruct-fp8-fast"
+  // - "Workers AI daily neuron quota exhausted: 10016"
+  // - "Daily neuron limit reached"
+  // NOTE: Code 10016 alone or "Rate limit exceeded" must NOT trigger QUOTA_EXHAUSTED.
+  // Generic "quota exceeded" from unrelated services (e.g. D1, Vectorize, storage)
+  // must NOT trigger QUOTA_EXHAUSTED.
+  const hasDailyQuotaEvidence =
+    /daily\s*(?:neuron\s*)?(?:quota|limit|allowance|allocation)|neuron\s*(?:quota|limit|allowance|budget|allocation|exhaust)/i.test(
+      combinedText
+    )
+
+  if (hasDailyQuotaEvidence) {
+    const retryAfter = getSecondsUntilNextUtcMidnight()
     return new GenerationProviderError(
-      `Workers AI rate limit or quota exceeded: ${rawMsg}`,
-      'RATE_LIMITED'
+      `Workers AI daily quota exhausted (resets at 00:00 UTC): ${rawMsg}`,
+      'QUOTA_EXHAUSTED',
+      retryAfter,
+      Math.floor(Date.now() / 1000) + retryAfter
     )
   }
 
-  if (/5028|deprecated/i.test(rawMsg)) {
+  // 2. Upstream Rate Limiting (temporary upstream throttling)
+  // Matches:
+  // - HTTP 429 status
+  // - Cloudflare error code 10016 (rate limit code)
+  // - "Rate limit exceeded", "Too many requests", "rate limited"
+  const isRateLimited =
+    httpStatus === 429 ||
+    structuredCode === 10016 ||
+    /\b10016\b/.test(combinedText) ||
+    /rate\s*limit|too\s*many\s*requests/i.test(combinedText)
+
+  if (isRateLimited) {
+    const retryAfter = parseRetryAfter(headers)
+    return new GenerationProviderError(
+      `Workers AI upstream rate limit reached: ${rawMsg}`,
+      'UPSTREAM_RATE_LIMITED',
+      retryAfter
+    )
+  }
+
+  // 3. Model Deprecation (e.g. 5028)
+  if (/5028|deprecated/i.test(combinedText)) {
     return new GenerationProviderError(
       `Workers AI model deprecated or unavailable: ${rawMsg}`,
       'SERVICE_UNAVAILABLE'
     )
   }
 
+  // 4. Request Timeout
   if (
-    /timeout|timed\s*out/i.test(rawMsg) ||
+    /timeout|timed\s*out/i.test(combinedText) ||
     (err instanceof DOMException && err.name === 'TimeoutError')
   ) {
     return new GenerationProviderError(
@@ -128,6 +389,7 @@ export function normalizeWorkersAiError(
     )
   }
 
+  // 5. Unrelated infrastructure failures / generic errors (e.g. generic quota exceeded, 5xx)
   return new GenerationProviderError(
     `Workers AI provider error: ${rawMsg}`,
     'SERVICE_UNAVAILABLE'
@@ -140,6 +402,7 @@ export function normalizeWorkersAiError(
  */
 export class CloudflareWorkersAIGenerationProvider implements GenerationProvider {
   readonly modelId: string
+  lastUsage?: GenerationUsage
   private readonly config: WorkersAIGenerationConfig
   private readonly timeoutMs: number
 
@@ -238,6 +501,16 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
           )
         }
 
+        const usage = extractResponseUsage(res, model)
+        this.lastUsage = usage
+        if (options?.onUsage) {
+          try {
+            options.onUsage(usage ?? { model })
+          } catch {
+            // Safe telemetry callback failure must never disrupt inference
+          }
+        }
+
         return outputText
       } catch (err) {
         if (err instanceof GenerationProviderError) throw err
@@ -281,7 +554,8 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
       const errorText = await response.text().catch(() => '')
       throw normalizeWorkersAiError(
         `Workers AI generation failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`,
-        response.status
+        response.status,
+        response.headers
       )
     }
 
@@ -302,16 +576,7 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
     }
 
     if (typedData.success === false) {
-      const errMsg =
-        typedData.errors?.map((e) => e.message).join('; ') || 'Unknown Workers AI error'
-      const isRateLimit =
-        /rate\s*limit|quota|10016/i.test(errMsg) ||
-        (Array.isArray(typedData.errors) &&
-          typedData.errors.some((e) => e.code === 10016))
-      throw new GenerationProviderError(
-        `Workers AI error: ${errMsg}`,
-        isRateLimit ? 'RATE_LIMITED' : 'SERVICE_UNAVAILABLE'
-      )
+      throw normalizeWorkersAiError(typedData, response.status, response.headers)
     }
 
     const outputText = extractResponseText(data)
@@ -320,6 +585,16 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
         'Workers AI returned an empty response.',
         'INTERNAL_ERROR'
       )
+    }
+
+    const usage = extractResponseUsage(data, model)
+    this.lastUsage = usage
+    if (options?.onUsage) {
+      try {
+        options.onUsage(usage ?? { model })
+      } catch {
+        // Safe telemetry callback failure must never disrupt inference
+      }
     }
 
     return outputText
@@ -332,6 +607,9 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
 export class MockGenerationProvider implements GenerationProvider {
   readonly modelId: string
   readonly capturedPrompts: GenerationPrompt[] = []
+  lastUsage?: GenerationUsage
+  private mockUsage?: GenerationUsage
+  private mockUsageSequence: Array<GenerationUsage | undefined> = []
   private mockResponse?: string
   private simulatedError?: Error
   private delayMs = 0
@@ -367,6 +645,14 @@ export class MockGenerationProvider implements GenerationProvider {
     this.delayMs = ms
   }
 
+  setMockUsage(usage?: GenerationUsage): void {
+    this.mockUsage = usage
+  }
+
+  setMockUsageSequence(sequence: readonly (GenerationUsage | undefined)[]): void {
+    this.mockUsageSequence = [...sequence]
+  }
+
   async generate(
     prompt: GenerationPrompt,
     options?: GenerationProviderOptions
@@ -398,6 +684,20 @@ export class MockGenerationProvider implements GenerationProvider {
           resolve(undefined)
         }, this.delayMs)
       })
+    }
+
+    const currentUsage =
+      this.mockUsageSequence.length > 0
+        ? this.mockUsageSequence.shift()
+        : this.mockUsage
+
+    this.lastUsage = currentUsage
+    if (options?.onUsage) {
+      try {
+        options.onUsage(currentUsage ?? { model: this.modelId })
+      } catch {
+        // Safe telemetry callback failure must never disrupt inference
+      }
     }
 
     if (this.mockSequence.length > 0) {
