@@ -13,12 +13,20 @@ export interface GenerationPrompt {
   readonly userPrompt: string
 }
 
+export interface GenerationUsage {
+  readonly model?: string
+  readonly promptTokens?: number
+  readonly completionTokens?: number
+  readonly totalTokens?: number
+}
+
 export interface GenerationProviderOptions {
   readonly modelId?: string
   readonly temperature?: number
   readonly maxTokens?: number
   readonly timeoutMs?: number
   readonly signal?: AbortSignal
+  readonly onUsage?: (usage: GenerationUsage) => void
 }
 
 /**
@@ -26,6 +34,7 @@ export interface GenerationProviderOptions {
  */
 export interface GenerationProvider {
   readonly modelId: string
+  readonly lastUsage?: GenerationUsage
   generate(prompt: GenerationPrompt, options?: GenerationProviderOptions): Promise<string>
 }
 
@@ -79,9 +88,26 @@ export class GenerationError extends Error {
  * an HTTP error, network issue, rate limiting, or execution timeout.
  */
 export class GenerationProviderError extends GenerationError {
-  constructor(message: string, code: ApiErrorCode = 'SERVICE_UNAVAILABLE') {
+  readonly retryAfterSeconds?: number
+  readonly resetEpochSeconds?: number
+
+  constructor(
+    message: string,
+    code: ApiErrorCode = 'SERVICE_UNAVAILABLE',
+    retryAfterOrOptions?:
+      | number
+      | { readonly retryAfterSeconds?: number; readonly resetEpochSeconds?: number },
+    resetEpochSeconds?: number
+  ) {
     super(message, code)
     this.name = 'GenerationProviderError'
+    if (typeof retryAfterOrOptions === 'number') {
+      this.retryAfterSeconds = retryAfterOrOptions
+      this.resetEpochSeconds = resetEpochSeconds
+    } else {
+      this.retryAfterSeconds = retryAfterOrOptions?.retryAfterSeconds
+      this.resetEpochSeconds = retryAfterOrOptions?.resetEpochSeconds
+    }
   }
 }
 

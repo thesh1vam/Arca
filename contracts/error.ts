@@ -13,12 +13,18 @@ export type ApiErrorCode =
   | 'INVALID_INPUT'
   /** Specified resource or component identifier was not found in context (HTTP 404) */
   | 'RESOURCE_NOT_FOUND'
-  /** Request quota or rate threshold exceeded (HTTP 429) */
+  /** Request quota or rate threshold exceeded on application rate limiter (HTTP 429) */
   | 'RATE_LIMITED'
+  /** Temporary upstream Workers AI rate limit or throttling exceeded (HTTP 429) */
+  | 'UPSTREAM_RATE_LIMITED'
+  /** Account-level daily Workers AI quota exhausted; resets at 00:00 UTC (HTTP 429) */
+  | 'QUOTA_EXHAUSTED'
   /** Upstream model inference, vector search, or edge worker temporarily unavailable (HTTP 503) */
   | 'SERVICE_UNAVAILABLE'
   /** Unexpected internal server execution error (HTTP 500) */
   | 'INTERNAL_ERROR'
+  /** Request cancelled by client (HTTP 499) */
+  | 'REQUEST_ABORTED'
 
 /**
  * Field-level validation or parameter error detail.
@@ -45,8 +51,10 @@ export interface ApiErrorResponse {
     readonly statusCode: number
     /** Optional field-level error details (for INVALID_INPUT) */
     readonly details?: readonly ApiErrorDetail[]
-    /** Optional cooldown recommendation in seconds (for RATE_LIMITED or SERVICE_UNAVAILABLE) */
+    /** Optional cooldown recommendation in seconds (for RATE_LIMITED, UPSTREAM_RATE_LIMITED, or QUOTA_EXHAUSTED) */
     readonly retryAfterSeconds?: number
+    /** Optional Unix epoch timestamp in seconds when the quota or window resets */
+    readonly resetEpochSeconds?: number
   }
 }
 
