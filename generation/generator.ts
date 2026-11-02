@@ -26,7 +26,7 @@ import {
   buildArchitecturePrompt,
   buildSelfConnectionCorrectionPrompt,
 } from './prompt.ts'
-import type { GenerationProvider } from './types.ts'
+import type { GenerationProvider, GenerationUsage } from './types.ts'
 import {
   ArchitectureValidationError,
   GenerationError,
@@ -139,7 +139,10 @@ export class ArchitectureGenerator {
    */
   async generate(
     request: GenerateArchitectureRequest,
-    executionOptions?: { signal?: AbortSignal }
+    executionOptions?: {
+      signal?: AbortSignal
+      onUsage?: (usage: GenerationUsage) => void
+    }
   ): Promise<GenerateArchitectureResponse> {
     if (executionOptions?.signal?.aborted) {
       const abortErr = new Error('This operation was aborted')
@@ -208,6 +211,7 @@ export class ArchitectureGenerator {
 
       const rawOutput = await this.generationProvider.generate(currentPrompt, {
         signal: executionOptions?.signal,
+        onUsage: executionOptions?.onUsage,
       })
 
       // 5. Defensively Parse Output JSON

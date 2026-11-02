@@ -25,7 +25,7 @@ import { citationSchema } from '../validation/citation.ts'
 import { qaRequestSchema, qaResponseSchema } from '../validation/contracts.ts'
 import { parseGenerationJson } from './parser.ts'
 import { buildQaPrompt, buildQaRetrievalQuery } from './qa-prompt.ts'
-import type { GenerationProvider } from './types.ts'
+import type { GenerationProvider, GenerationUsage } from './types.ts'
 import {
   ArchitectureValidationError,
   ComponentNotFoundError,
@@ -55,7 +55,10 @@ export class ArchitectureQaEngine {
    */
   async answer(
     request: QaRequest,
-    options?: { signal?: AbortSignal }
+    options?: {
+      signal?: AbortSignal
+      onUsage?: (usage: GenerationUsage) => void
+    }
   ): Promise<QaResponse> {
     if (options?.signal?.aborted) {
       const abortErr = new Error('This operation was aborted')
@@ -139,6 +142,7 @@ export class ArchitectureQaEngine {
       temperature: 0.2,
       maxTokens: 2048,
       signal: options?.signal,
+      onUsage: options?.onUsage,
     })
 
     // 6. Defensive parsing of model response

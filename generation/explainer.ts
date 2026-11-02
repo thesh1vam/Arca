@@ -32,7 +32,7 @@ import {
   buildRetrievalQueryForComponent,
 } from './explain-prompt.ts'
 import { parseGenerationJson } from './parser.ts'
-import type { GenerationProvider } from './types.ts'
+import type { GenerationProvider, GenerationUsage } from './types.ts'
 import {
   ArchitectureValidationError,
   ComponentNotFoundError,
@@ -49,6 +49,7 @@ export interface ExplainExecutionOptions {
   /** If true, bypasses architecture context reuse and forces live retrieval + LLM synthesis */
   readonly forceGeneration?: boolean
   readonly signal?: AbortSignal
+  readonly onUsage?: (usage: GenerationUsage) => void
 }
 
 /**
@@ -351,6 +352,7 @@ export class ComponentExplainer {
     // 6. Invoke Workers AI text generation provider
     const rawOutput = await this.generationProvider.generate(prompt, {
       signal: options?.signal,
+      onUsage: options?.onUsage,
     })
 
     // 7. Parse model output (JSON object or fallback to direct markdown)
