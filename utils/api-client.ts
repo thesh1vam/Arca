@@ -204,6 +204,10 @@ export async function parseApiResponse<T>(
           typeof errorObj.retryAfterSeconds === 'number'
             ? errorObj.retryAfterSeconds
             : validHeaderSeconds,
+        resetEpochSeconds:
+          typeof errorObj.resetEpochSeconds === 'number'
+            ? errorObj.resetEpochSeconds
+            : undefined,
       },
     }
   }
