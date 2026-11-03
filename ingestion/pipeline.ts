@@ -17,6 +17,7 @@ import { chunkDocument } from './chunker.ts'
 import type { IngestionConfig } from './config.ts'
 import { checkSourceEligibility } from './eligibility.ts'
 import type { EmbeddingProvider } from './embeddings.ts'
+import { logEmbeddingTelemetry } from '../app/api/logger.ts'
 import { parseSourceDocument } from './parser.ts'
 import { ARCA_APPROVED_SEEDS } from './seeds.ts'
 import type { KnowledgeStorageProvider } from './storage.ts'
@@ -137,6 +138,15 @@ export async function runIngestionPipeline(
       let vectors: readonly (readonly number[])[] = []
       if (chunksToEmbed.length > 0) {
         const textPayloads = chunksToEmbed.map((c) => c.content)
+        const totalCharCount = textPayloads.reduce((sum, text) => sum + text.length, 0)
+        const estimatedEmbeddingTokens = Math.ceil(totalCharCount / 4)
+        logEmbeddingTelemetry({
+          estimatedEmbeddingTokens,
+          embeddingCategory: 'document',
+          characterCount: totalCharCount,
+          itemCount: textPayloads.length,
+          modelId: embeddingProvider.modelId,
+        })
         vectors = await embeddingProvider.generateEmbeddings(textPayloads)
         if (config.dryRun) {
           simulatedEmbeddingsGenerated += vectors.length
