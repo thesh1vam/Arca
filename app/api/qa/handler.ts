@@ -289,7 +289,11 @@ export async function handleQaRequest(
       rateLimitDecision
     )
 
-    return obs.annotate(successRes, { usage: capturedUsage })
+    return obs.annotate(successRes, {
+      usage: capturedUsage,
+      estimatedEmbeddingTokens: engine.lastEstimatedEmbeddingTokens,
+      embeddingCategory: engine.lastEstimatedEmbeddingTokens !== undefined ? 'query' : undefined,
+    })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       const abortRes = applyRateLimitHeaders(
