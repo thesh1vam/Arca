@@ -58,6 +58,7 @@ export interface ExplainExecutionOptions {
 export class ComponentExplainer {
   private readonly retriever: SemanticRetriever
   private readonly generationProvider: GenerationProvider
+  lastEstimatedEmbeddingTokens?: number
 
   constructor(deps: ComponentExplainerDependencies) {
     this.retriever = deps.retriever
@@ -272,6 +273,8 @@ export class ComponentExplainer {
     request: ExplainComponentRequest,
     options?: ExplainExecutionOptions
   ): Promise<ExplainComponentResponse> {
+    this.lastEstimatedEmbeddingTokens = undefined
+
     // 1. Validate request payload against canonical schema
     const requestValidation = explainComponentRequestSchema.safeParse(request)
     if (!requestValidation.success) {
@@ -318,7 +321,11 @@ export class ComponentExplainer {
         topK: 5,
         minScore: 0.5,
       })
+      this.lastEstimatedEmbeddingTokens = retrievalResult.estimatedQueryEmbeddingTokens
     } catch (err) {
+      if (err instanceof GenerationProviderError) {
+        throw err
+      }
       if (
         err instanceof VectorSearchError ||
         err instanceof HydrationError ||
@@ -349,8 +356,9 @@ export class ComponentExplainer {
       query
     )
 
-    // 6. Invoke Workers AI text generation provider
+    // 6. Invoke Workers AI text generation provider with explicit 1,024 token cap
     const rawOutput = await this.generationProvider.generate(prompt, {
+      maxTokens: 1024,
       signal: options?.signal,
       onUsage: options?.onUsage,
     })
