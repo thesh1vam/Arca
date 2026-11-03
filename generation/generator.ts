@@ -79,6 +79,7 @@ export function buildRetrievalQueryFromRequirements(requirements: Requirements):
 export class ArchitectureGenerator {
   private readonly retriever: SemanticRetriever
   private readonly generationProvider: GenerationProvider
+  lastEstimatedEmbeddingTokens?: number
 
   constructor(deps: ArchitectureGeneratorDependencies) {
     this.retriever = deps.retriever
@@ -169,6 +170,8 @@ export class ArchitectureGenerator {
       throw abortErr
     }
 
+    this.lastEstimatedEmbeddingTokens = undefined
+
     // 2. Semantic Retrieval from Phase 5 Knowledge Base
     let retrievalResult: RetrievalResult
     const queryText = buildRetrievalQueryFromRequirements(requirements)
@@ -179,7 +182,11 @@ export class ArchitectureGenerator {
         topK: 5,
         minScore: 0.5,
       })
+      this.lastEstimatedEmbeddingTokens = retrievalResult.estimatedQueryEmbeddingTokens
     } catch (err) {
+      if (err instanceof GenerationProviderError) {
+        throw err
+      }
       if (
         err instanceof VectorSearchError ||
         err instanceof HydrationError ||

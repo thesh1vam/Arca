@@ -44,6 +44,7 @@ export interface ArchitectureQaEngineDependencies {
 export class ArchitectureQaEngine {
   private readonly retriever: SemanticRetriever
   private readonly generationProvider: GenerationProvider
+  lastEstimatedEmbeddingTokens?: number
 
   constructor(deps: ArchitectureQaEngineDependencies) {
     this.retriever = deps.retriever
@@ -96,6 +97,8 @@ export class ArchitectureQaEngine {
       throw abortErr
     }
 
+    this.lastEstimatedEmbeddingTokens = undefined
+
     // 3. Construct focused semantic retrieval query
     const queryText = buildQaRetrievalQuery(question, architecture, selectedComponent)
     let retrievalResult: RetrievalResult
@@ -106,7 +109,11 @@ export class ArchitectureQaEngine {
         topK: 5,
         minScore: 0.45,
       })
+      this.lastEstimatedEmbeddingTokens = retrievalResult.estimatedQueryEmbeddingTokens
     } catch (err) {
+      if (err instanceof GenerationProviderError) {
+        throw err
+      }
       if (
         err instanceof VectorSearchError ||
         err instanceof HydrationError ||
