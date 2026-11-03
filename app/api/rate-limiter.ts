@@ -86,6 +86,36 @@ export function isTestEnvironment(): boolean {
 }
 
 /**
+ * Safely extracts and validates a client IP address from trusted headers.
+ * Returns undefined if no valid IPv4 or IPv6 address is present.
+ */
+export function extractClientIp(request: Request): string | undefined {
+  // 1. Cloudflare Edge Trusted Header
+  const cfIp = request.headers.get('cf-connecting-ip')
+  if (cfIp) {
+    const trimmed = cfIp.trim()
+    if (/^[0-9a-fA-F:.]+$/.test(trimmed) && trimmed.length <= 45) {
+      return trimmed
+    }
+    return undefined
+  }
+
+  // 2. Explicit test environments only: allow x-forwarded-for for multi-client test harnesses
+  if (isTestEnvironment()) {
+    const xff = request.headers.get('x-forwarded-for')
+    if (xff) {
+      const firstIp = xff.split(',')[0].trim()
+      if (/^[0-9a-fA-F:.]+$/.test(firstIp) && firstIp.length <= 45) {
+        return firstIp
+      }
+      return undefined
+    }
+  }
+
+  return undefined
+}
+
+/**
  * Derives a privacy-safe rate limiting key for an incoming request.
  *
  * Attribution hierarchy:
@@ -126,6 +156,16 @@ export function deriveClientKey(request: Request, route: string): string {
 
   // 3. Restrictive fallback for production and non-test environments without trusted IP attribution
   return `${route}:anonymous`
+}
+
+/**
+ * Derives the shared native rate limiting key for an attributed client IP.
+ *
+ * Scoped to `rate_limit:${clientIp}` without route prefix to enforce a shared
+ * per-IP budget across generation, Q&A, and component explanation endpoints.
+ */
+export function deriveNativeClientKey(clientIp: string): string {
+  return `rate_limit:${clientIp}`
 }
 
 /**
@@ -215,45 +255,72 @@ export class InMemoryRateLimiter implements RateLimiter {
  * Cloudflare native Workers Rate Limiting binding adapter.
  *
  * Delegates edge checks to Cloudflare's distributed rate limiting infrastructure.
- * If the native binding throws or fails unexpectedly, it executes an explicit fail-safe policy:
- * logs a notice and delegates to the in-memory limiter to avoid leaving expensive AI routes unthrottled.
+ *
+ * Policy Note:
+ * Uses a shared native key format `rate_limit:${clientIp}` without route prefix.
+ * This combines requests across /api/architecture/generate, /api/qa, and
+ * /api/component/explain into a single shared budget (25 req/min).
+ * Note: Under this shared budget, generation-specific protection is less restrictive
+ * than the previous 5 req/min isolated limit, but aggregate AI consumption per IP is capped.
+ *
+ * Locality Note:
+ * Cloudflare's native rate limiter executes at the Anycast edge colocation (PoP) level
+ * and synchronizes counters asynchronously across data centers. It is an eventual-consistency
+ * volumetric defense, not a strict global atomic ledger.
+ *
+ * Missing IP Safety:
+ * If client IP cannot be extracted, delegates to in-memory fallback to avoid placing
+ * all anonymous/unauthenticated users into a single global native bucket.
+ *
+ * Fail-Safe Policy:
+ * If the native binding throws an unexpected error, delegates to in-memory fallback.
  */
 export class CloudflareNativeRateLimiter implements RateLimiter {
   private readonly binding: RateLimitBinding
   private readonly fallback: RateLimiter
+  readonly nativeLimit: number
 
-  constructor(binding: RateLimitBinding, fallback?: RateLimiter) {
+  constructor(binding: RateLimitBinding, fallback?: RateLimiter, nativeLimit = 25) {
     this.binding = binding
     this.fallback = fallback ?? new InMemoryRateLimiter()
+    this.nativeLimit = nativeLimit
   }
 
   async check(request: Request, config: RateLimitConfig): Promise<RateLimitDecision> {
-    const clientKey = deriveClientKey(request, config.route)
+    const clientIp = extractClientIp(request)
+
+    // Missing IP safety check: delegate to in-memory fallback so anonymous traffic
+    // is throttled per-route per-isolate, rather than causing a shared global lockout.
+    if (!clientIp) {
+      return this.fallback.check(request, config)
+    }
+
+    const nativeKey = deriveNativeClientKey(clientIp)
 
     try {
-      const outcome = await this.binding.limit({ key: clientKey })
+      const outcome = await this.binding.limit({ key: nativeKey })
       const now = Date.now()
       const resetEpochSeconds = Math.ceil((now + config.periodSeconds * 1000) / 1000)
 
       if (!outcome.success) {
         return {
           allowed: false,
-          limit: config.limit,
+          limit: this.nativeLimit,
           remaining: 0,
           resetEpochSeconds,
           retryAfterSeconds: config.periodSeconds,
-          clientKey,
+          clientKey: nativeKey,
           source: 'native',
         }
       }
 
       return {
         allowed: true,
-        limit: config.limit,
-        remaining: Math.max(0, config.limit - 1),
+        limit: this.nativeLimit,
+        remaining: Math.max(0, this.nativeLimit - 1),
         resetEpochSeconds,
         retryAfterSeconds: 0,
-        clientKey,
+        clientKey: nativeKey,
         source: 'native',
       }
     } catch {
