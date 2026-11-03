@@ -374,7 +374,11 @@ export async function handleExplainRequest(
       rateLimitDecision
     )
 
-    return obs.annotate(successRes, { usage: capturedUsage })
+    return obs.annotate(successRes, {
+      usage: capturedUsage,
+      estimatedEmbeddingTokens: explainer.lastEstimatedEmbeddingTokens,
+      embeddingCategory: explainer.lastEstimatedEmbeddingTokens !== undefined ? 'query' : undefined,
+    })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       const abortRes = applyRateLimitHeaders(
