@@ -28,5 +28,15 @@
       "database_id": "c83b8552-6a67-4e4d-aa1b-46bef29b13dc",
       "remote": true
     }
+  ],
+  "ratelimits": [
+    {
+      "name": "RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 25,
+        "period": 60
+      }
+    }
   ]
 }
