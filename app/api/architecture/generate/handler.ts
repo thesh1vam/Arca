@@ -303,7 +303,11 @@ export async function handleGenerateRequest(
       rateLimitDecision
     )
 
-    return obs.annotate(successResponse, { usage: capturedUsage })
+    return obs.annotate(successResponse, {
+      usage: capturedUsage,
+      estimatedEmbeddingTokens: generator.lastEstimatedEmbeddingTokens,
+      embeddingCategory: generator.lastEstimatedEmbeddingTokens !== undefined ? 'query' : undefined,
+    })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
       const abortRes = applyRateLimitHeaders(
