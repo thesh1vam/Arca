@@ -15,10 +15,15 @@ import {
   DEFAULT_EMBEDDING_DIMENSIONS,
   DEFAULT_EMBEDDING_MODEL,
 } from './config.ts'
+import {
+  GenerationProviderError,
+  normalizeWorkersAiError,
+} from '../generation/provider.ts'
 
 export interface EmbeddingProvider {
   readonly modelId: string
   readonly dimensions: number
+  readonly lastEstimatedTokens?: number
   generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]>
 }
 
@@ -55,6 +60,7 @@ export type WorkersAIEmbeddingConfig =
 export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
   readonly modelId: string
   readonly dimensions: number
+  lastEstimatedTokens?: number
   private readonly binding?: AiBinding
   private readonly accountId: string
   private readonly apiToken: string
@@ -74,6 +80,8 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
   }
 
   async generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]> {
+    const totalChars = texts.reduce((sum, t) => sum + t.length, 0)
+    this.lastEstimatedTokens = Math.ceil(totalChars / 4)
     if (texts.length === 0) return []
 
     const allVectors: number[][] = []
@@ -104,9 +112,11 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
           rawVectors = data.data
         }
       } catch (err) {
-        throw new Error(
-          `Cloudflare Workers AI binding run failed: ${err instanceof Error ? err.message : String(err)}`
-        )
+        if (err instanceof Error && err.name === 'AbortError') {
+          throw err
+        }
+        const normalized = normalizeWorkersAiError(err)
+        throw normalized
       }
 
       if (!rawVectors) {
@@ -214,8 +224,44 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
           throw permanentError
         }
 
-        // Rate-limit / neuron quota exhaustion (HTTP 429) or transient 5xx
-        if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
+        // Rate-limit / neuron quota exhaustion (HTTP 429)
+        if (response.status === 429) {
+          const errorBody = await response.text()
+          let parsedError: unknown = errorBody
+          try {
+            parsedError = JSON.parse(errorBody)
+          } catch {
+            // Keep raw errorBody text
+          }
+
+          const normalized = normalizeWorkersAiError(parsedError, 429, response.headers)
+
+          // Daily quota exhaustion: must NOT retry or wait. Throw immediately!
+          if (normalized.code === 'QUOTA_EXHAUSTED') {
+            ;(normalized as { isPermanent?: boolean }).isPermanent = true
+            throw normalized
+          }
+
+          // Temporary rate limit (UPSTREAM_RATE_LIMITED): preserve exponential retries
+          attempt++
+          if (attempt <= this.maxRetries) {
+            const retryAfterHeader = response.headers.get('retry-after')
+            let backoffMs: number
+            if (retryAfterHeader && /^\d+$/.test(retryAfterHeader)) {
+              backoffMs = Math.min(parseInt(retryAfterHeader, 10) * 1000, 10000)
+            } else {
+              backoffMs = Math.min(1000 * Math.pow(2, attempt) + Math.random() * 200, 10000)
+            }
+            await new Promise((res) => setTimeout(res, backoffMs))
+            continue
+          }
+
+          ;(normalized as { isPermanent?: boolean }).isPermanent = true
+          throw normalized
+        }
+
+        // Transient 5xx server errors: retry with backoff
+        if (response.status >= 500 && response.status < 600) {
           attempt++
           if (attempt <= this.maxRetries) {
             const backoffMs = Math.min(1000 * Math.pow(2, attempt) + Math.random() * 200, 10000)
@@ -224,10 +270,8 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
           }
 
           const errorBody = await response.text()
-          const quotaPrefix =
-            response.status === 429 ? 'Workers AI rate limit / neuron quota exhausted: ' : ''
           throw new Error(
-            `${quotaPrefix}HTTP ${response.status} after ${this.maxRetries} retries: ${errorBody.slice(0, 200)}`
+            `HTTP ${response.status} after ${this.maxRetries} retries: ${errorBody.slice(0, 200)}`
           )
         }
 
@@ -237,6 +281,12 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
         )
       } catch (err) {
         if ((err as { isPermanent?: boolean })?.isPermanent) {
+          throw err
+        }
+        if (err instanceof Error && err.name === 'AbortError') {
+          throw err
+        }
+        if (err instanceof GenerationProviderError && err.code === 'QUOTA_EXHAUSTED') {
           throw err
         }
         lastError = err instanceof Error ? err : new Error(String(err))
@@ -259,6 +309,7 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
 export class MockEmbeddingProvider implements EmbeddingProvider {
   readonly modelId: string
   readonly dimensions: number
+  lastEstimatedTokens?: number
 
   constructor(options?: { readonly modelId?: string; readonly dimensions?: number }) {
     this.modelId = options?.modelId ?? DEFAULT_EMBEDDING_MODEL
@@ -266,6 +317,8 @@ export class MockEmbeddingProvider implements EmbeddingProvider {
   }
 
   async generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]> {
+    const totalChars = texts.reduce((sum, t) => sum + t.length, 0)
+    this.lastEstimatedTokens = Math.ceil(totalChars / 4)
     return texts.map((text) => this.generateDeterministicVector(text))
   }
 

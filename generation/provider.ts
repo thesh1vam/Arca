@@ -15,6 +15,7 @@ import type {
   WorkersAIGenerationConfig,
 } from './types.ts'
 import { GenerationProviderError } from './types.ts'
+export { GenerationProviderError } from './types.ts'
 
 export const DEFAULT_GENERATION_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 export const DEFAULT_TIMEOUT_MS = 60000
@@ -607,6 +608,7 @@ export class CloudflareWorkersAIGenerationProvider implements GenerationProvider
 export class MockGenerationProvider implements GenerationProvider {
   readonly modelId: string
   readonly capturedPrompts: GenerationPrompt[] = []
+  readonly capturedOptions: (GenerationProviderOptions | undefined)[] = []
   lastUsage?: GenerationUsage
   private mockUsage?: GenerationUsage
   private mockUsageSequence: Array<GenerationUsage | undefined> = []
@@ -664,6 +666,7 @@ export class MockGenerationProvider implements GenerationProvider {
     }
 
     this.capturedPrompts.push(prompt)
+    this.capturedOptions.push(options)
 
     if (this.delayMs > 0) {
       await new Promise((resolve, reject) => {
