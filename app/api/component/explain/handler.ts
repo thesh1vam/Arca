@@ -17,7 +17,7 @@ import {
   GenerationProviderError,
   resolveCloudflareEnv,
 } from '../../../../generation/index.ts'
-import type { CloudflareEnv, GenerationUsage } from '../../../../generation/index.ts'
+import type { CloudflareEnv, GenerationUsage, EmbeddingTelemetry } from '../../../../generation/index.ts'
 import {
   explainComponentRequestSchema,
   explainComponentResponseSchema,
@@ -345,6 +345,7 @@ export async function handleExplainRequest(
 
   // 8. Execute explanation pipeline
   let capturedUsage: GenerationUsage | undefined
+  let capturedTelemetry: EmbeddingTelemetry | undefined
   try {
     if (request.signal?.aborted) {
       const abortErr = new Error('Client cancelled the request.')
@@ -357,6 +358,9 @@ export async function handleExplainRequest(
       signal: request.signal,
       onUsage: (usage) => {
         capturedUsage = usage
+      },
+      onTelemetry: (telemetry) => {
+        capturedTelemetry = telemetry
       },
     })
 
@@ -376,8 +380,8 @@ export async function handleExplainRequest(
 
     return obs.annotate(successRes, {
       usage: capturedUsage,
-      estimatedEmbeddingTokens: explainer.lastEstimatedEmbeddingTokens,
-      embeddingCategory: explainer.lastEstimatedEmbeddingTokens !== undefined ? 'query' : undefined,
+      estimatedEmbeddingTokens: capturedTelemetry?.estimatedEmbeddingTokens,
+      embeddingCategory: capturedTelemetry?.embeddingCategory,
     })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -459,6 +463,9 @@ export async function handleExplainRequest(
           message: err.message,
           dependency: 'workers-ai',
         },
+        usage: capturedUsage,
+        estimatedEmbeddingTokens: capturedTelemetry?.estimatedEmbeddingTokens,
+        embeddingCategory: capturedTelemetry?.embeddingCategory,
       })
     }
 
@@ -489,6 +496,9 @@ export async function handleExplainRequest(
             message: err.message,
             dependency: 'workers-ai',
           },
+          usage: capturedUsage,
+          estimatedEmbeddingTokens: capturedTelemetry?.estimatedEmbeddingTokens,
+          embeddingCategory: capturedTelemetry?.embeddingCategory,
         })
       }
 
@@ -559,6 +569,8 @@ export async function handleExplainRequest(
           dependency: classifyDependency(err),
         },
         usage: capturedUsage,
+        estimatedEmbeddingTokens: capturedTelemetry?.estimatedEmbeddingTokens,
+        embeddingCategory: capturedTelemetry?.embeddingCategory,
       })
     }
 
