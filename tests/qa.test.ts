@@ -1607,23 +1607,42 @@ test('Area 2 Regression: Colossal graph where mandatory context alone exceeds 24
 })
 
 test('Area 3 Regression: normalizeWorkersAiError accurately maps documented real Cloudflare Workers AI error shapes', () => {
-  // Documented Shape 1: Real Cloudflare binding rate limit error
-  // Shape: "Workers AI binding execution failed: 10016: Rate limit exceeded"
+  // Documented Shape 1: Real Cloudflare binding rate limit error (code 10016 with "Rate limit exceeded")
   const binding10016 = new Error('Workers AI binding execution failed: 10016: Rate limit exceeded')
   const norm10016 = normalizeWorkersAiError(binding10016)
-  assert.equal(norm10016.code, 'RATE_LIMITED')
-  assert.ok(norm10016.message.includes('rate limit'))
+  assert.equal(norm10016.code, 'UPSTREAM_RATE_LIMITED')
 
-  // Documented Shape 2: Real Cloudflare REST rate limit with HTTP status 429
-  // REST API returns HTTP 429 with errors array containing code 10016
-  const rest429 = new Error('Workers AI generation failed (HTTP 429): {"errors":[{"code":10016,"message":"Rate limit exceeded"}]}')
-  const normRest429 = normalizeWorkersAiError(rest429, 429)
-  assert.equal(normRest429.code, 'RATE_LIMITED')
+  // Documented Shape 2: Real Cloudflare REST rate limit error with code 10016
+  const rest10016 = new Error('Workers AI generation failed (HTTP 429): {"errors":[{"code":10016,"message":"Rate limit exceeded"}]}')
+  const normRest10016 = normalizeWorkersAiError(rest10016, 429)
+  assert.equal(normRest10016.code, 'UPSTREAM_RATE_LIMITED')
 
-  // Documented Shape 3: Real Cloudflare quota exhaustion error message
-  const quotaErr = new Error('Workers AI error: Quota exceeded for model @cf/meta/llama-3.3-70b-instruct-fp8-fast')
+  // Documented Shape 3: Real Cloudflare binding daily quota exhaustion (code 10016 with daily neuron quota message)
+  const bindingQuota10016 = new Error('Workers AI binding execution failed: 10016: Daily neuron quota exceeded')
+  const normBindingQuota = normalizeWorkersAiError(bindingQuota10016)
+  assert.equal(normBindingQuota.code, 'QUOTA_EXHAUSTED')
+  assert.ok(normBindingQuota.message.includes('daily quota exhausted'))
+  assert.ok(typeof normBindingQuota.retryAfterSeconds === 'number' && normBindingQuota.retryAfterSeconds > 0)
+
+  // Documented Shape 4: Real Cloudflare explicit daily quota error message without numeric code
+  const quotaErr = new Error('Workers AI error: Daily quota exceeded for model @cf/meta/llama-3.3-70b-instruct-fp8-fast')
   const normQuota = normalizeWorkersAiError(quotaErr)
-  assert.equal(normQuota.code, 'RATE_LIMITED')
+  assert.equal(normQuota.code, 'QUOTA_EXHAUSTED')
+
+  // Documented Shape 3b: Temporary upstream rate limiting without 10016 (HTTP 429)
+  const transient429 = new Error('Workers AI generation failed (HTTP 429): Too Many Requests')
+  const normTransient = normalizeWorkersAiError(transient429, 429)
+  assert.equal(normTransient.code, 'UPSTREAM_RATE_LIMITED')
+  assert.equal(normTransient.retryAfterSeconds, undefined)
+
+  // Documented Shape 3c: Temporary upstream rate limiting with Retry-After header
+  const normTransientWithHeader = normalizeWorkersAiError(
+    transient429,
+    429,
+    { 'retry-after': '45' }
+  )
+  assert.equal(normTransientWithHeader.code, 'UPSTREAM_RATE_LIMITED')
+  assert.equal(normTransientWithHeader.retryAfterSeconds, 45)
 
   // Documented Shape 4: Real Cloudflare 5028 model deprecation error
   // Shape observed during Phase 9 transition when @cf/meta/llama-3-8b-instruct was sunset
