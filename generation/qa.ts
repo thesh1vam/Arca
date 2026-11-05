@@ -25,7 +25,7 @@ import { citationSchema } from '../validation/citation.ts'
 import { qaRequestSchema, qaResponseSchema } from '../validation/contracts.ts'
 import { parseGenerationJson } from './parser.ts'
 import { buildQaPrompt, buildQaRetrievalQuery } from './qa-prompt.ts'
-import type { GenerationProvider, GenerationUsage } from './types.ts'
+import type { GenerationProvider, GenerationUsage, EmbeddingTelemetry } from './types.ts'
 import {
   ArchitectureValidationError,
   ComponentNotFoundError,
@@ -44,7 +44,6 @@ export interface ArchitectureQaEngineDependencies {
 export class ArchitectureQaEngine {
   private readonly retriever: SemanticRetriever
   private readonly generationProvider: GenerationProvider
-  lastEstimatedEmbeddingTokens?: number
 
   constructor(deps: ArchitectureQaEngineDependencies) {
     this.retriever = deps.retriever
@@ -59,6 +58,7 @@ export class ArchitectureQaEngine {
     options?: {
       signal?: AbortSignal
       onUsage?: (usage: GenerationUsage) => void
+      onTelemetry?: (telemetry: EmbeddingTelemetry) => void
     }
   ): Promise<QaResponse> {
     if (options?.signal?.aborted) {
@@ -97,8 +97,6 @@ export class ArchitectureQaEngine {
       throw abortErr
     }
 
-    this.lastEstimatedEmbeddingTokens = undefined
-
     // 3. Construct focused semantic retrieval query
     const queryText = buildQaRetrievalQuery(question, architecture, selectedComponent)
     let retrievalResult: RetrievalResult
@@ -109,7 +107,12 @@ export class ArchitectureQaEngine {
         topK: 5,
         minScore: 0.45,
       })
-      this.lastEstimatedEmbeddingTokens = retrievalResult.estimatedQueryEmbeddingTokens
+      if (retrievalResult.estimatedQueryEmbeddingTokens !== undefined) {
+        options?.onTelemetry?.({
+          estimatedEmbeddingTokens: retrievalResult.estimatedQueryEmbeddingTokens,
+          embeddingCategory: 'query',
+        })
+      }
     } catch (err) {
       if (err instanceof GenerationProviderError) {
         throw err

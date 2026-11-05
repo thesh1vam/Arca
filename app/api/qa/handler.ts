@@ -19,7 +19,7 @@ import {
   PromptContextOverflowError,
   resolveCloudflareEnv,
 } from '../../../generation/index.ts'
-import type { CloudflareEnv, GenerationUsage } from '../../../generation/index.ts'
+import type { CloudflareEnv, GenerationUsage, EmbeddingTelemetry } from '../../../generation/index.ts'
 import { qaRequestSchema } from '../../../validation/contracts.ts'
 import { classifyDependency, createResponseAnnotator } from '../logger.ts'
 import {
@@ -261,6 +261,7 @@ export async function handleQaRequest(
 
   // 7. Execute Q&A reasoning pipeline
   let capturedUsage: GenerationUsage | undefined
+  let capturedTelemetry: EmbeddingTelemetry | undefined
   try {
     if (request.signal?.aborted) {
       const abortErr = new Error('Client cancelled the request.')
@@ -272,6 +273,9 @@ export async function handleQaRequest(
       signal: request.signal,
       onUsage: (usage) => {
         capturedUsage = usage
+      },
+      onTelemetry: (telemetry) => {
+        capturedTelemetry = telemetry
       },
     })
 
@@ -291,8 +295,8 @@ export async function handleQaRequest(
 
     return obs.annotate(successRes, {
       usage: capturedUsage,
-      estimatedEmbeddingTokens: engine.lastEstimatedEmbeddingTokens,
-      embeddingCategory: engine.lastEstimatedEmbeddingTokens !== undefined ? 'query' : undefined,
+      estimatedEmbeddingTokens: capturedTelemetry?.estimatedEmbeddingTokens,
+      embeddingCategory: capturedTelemetry?.embeddingCategory,
     })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -389,6 +393,8 @@ export async function handleQaRequest(
           dependency: classifyDependency(err),
         },
         usage: capturedUsage,
+        estimatedEmbeddingTokens: capturedTelemetry?.estimatedEmbeddingTokens,
+        embeddingCategory: capturedTelemetry?.embeddingCategory,
       })
     }
 
