@@ -8,6 +8,7 @@
 
 import type { EmbeddingProvider } from '../ingestion/embeddings.ts'
 import { constructRetrievalContext } from './context.ts'
+import { GenerationProviderError } from '../generation/types.ts'
 import {
   EmbeddingGenerationError,
   InvalidQueryError,
@@ -32,6 +33,7 @@ export class SemanticRetriever {
   private readonly embeddingProvider: EmbeddingProvider
   private readonly vectorSearchProvider: VectorSearchProvider
   private readonly hydrationProvider: ChunkHydrationProvider
+  lastEstimatedQueryTokens?: number
 
   constructor(deps: SemanticRetrieverDependencies) {
     this.embeddingProvider = deps.embeddingProvider
@@ -63,10 +65,16 @@ export class SemanticRetriever {
     const minScore = Math.max(0, Math.min(options.minScore ?? 0.5, 1))
 
     // 2. Query embedding generation
+    const estimatedQueryEmbeddingTokens = Math.ceil(cleanQuery.length / 4)
+    this.lastEstimatedQueryTokens = estimatedQueryEmbeddingTokens
+
     let vectors: readonly number[][]
     try {
       vectors = await this.embeddingProvider.generateEmbeddings([cleanQuery])
     } catch (err) {
+      if (err instanceof GenerationProviderError) {
+        throw err
+      }
       throw new EmbeddingGenerationError(
         `Failed to generate query embedding: ${err instanceof Error ? err.message : String(err)}`
       )
@@ -104,6 +112,7 @@ export class SemanticRetriever {
         estimatedTokens: 0,
         sourcesIncluded: [],
         executionTimeMs: Date.now() - startTime,
+        estimatedQueryEmbeddingTokens,
       }
     }
 
@@ -128,6 +137,7 @@ export class SemanticRetriever {
       estimatedTokens: totalTokens,
       sourcesIncluded,
       executionTimeMs: Date.now() - startTime,
+      estimatedQueryEmbeddingTokens,
     }
   }
 }
