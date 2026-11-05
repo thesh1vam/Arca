@@ -32,7 +32,7 @@ import {
   buildRetrievalQueryForComponent,
 } from './explain-prompt.ts'
 import { parseGenerationJson } from './parser.ts'
-import type { GenerationProvider, GenerationUsage } from './types.ts'
+import type { GenerationProvider, GenerationUsage, EmbeddingTelemetry } from './types.ts'
 import {
   ArchitectureValidationError,
   ComponentNotFoundError,
@@ -50,6 +50,191 @@ export interface ExplainExecutionOptions {
   readonly forceGeneration?: boolean
   readonly signal?: AbortSignal
   readonly onUsage?: (usage: GenerationUsage) => void
+  readonly onTelemetry?: (telemetry: EmbeddingTelemetry) => void
+}
+
+/**
+ * Validates runtime completeness of component explanation markdown.
+ * Enforces presence of all four required sections:
+ * 1. Purpose & Fit
+ * 2. Architectural Integration
+ * 3. Evaluated Alternatives
+ * 4. Key Trade-offs & Failure Modes
+ *
+ * Each section must have a recognized heading and substantive non-empty content
+ * (>= 20 clean characters, excluding markdown markup and citation tags).
+ */
+export function validateExplanationCompleteness(explanationText: string): void {
+  if (!explanationText || typeof explanationText !== 'string' || !explanationText.trim()) {
+    throw new ArchitectureValidationError(
+      'Component explanation is incomplete: empty response.',
+      [{ field: 'explanation', message: 'Explanation content is empty.', code: 'empty_explanation' }],
+      'output'
+    )
+  }
+
+  // Match all markdown headings (lines starting with 1 to 4 '#' followed by whitespace)
+  const headingRegex = /^(#{1,4})\s+(.+)$/gm
+  const sections: { title: string; content: string }[] = []
+  let lastHeading: { title: string; index: number } | null = null
+  let match: RegExpExecArray | null
+
+  while ((match = headingRegex.exec(explanationText)) !== null) {
+    if (lastHeading) {
+      const sectionContent = explanationText.slice(lastHeading.index, match.index)
+      sections.push({
+        title: lastHeading.title,
+        content: sectionContent,
+      })
+    }
+    const headingEnd = match.index + match[0].length
+    lastHeading = {
+      title: match[2]?.trim() ?? '',
+      index: headingEnd,
+    }
+  }
+
+  if (lastHeading) {
+    const sectionContent = explanationText.slice(lastHeading.index)
+    sections.push({
+      title: lastHeading.title,
+      content: sectionContent,
+    })
+  }
+
+  if (sections.length === 0) {
+    throw new ArchitectureValidationError(
+      'Component explanation is incomplete: no structured markdown section headings found.',
+      [{ field: 'explanation', message: 'Explanation lacks required markdown section headings.', code: 'missing_headings' }],
+      'output'
+    )
+  }
+
+  const isSubstantive = (text: string): boolean => {
+    const clean = text
+      .replace(/\[CITE:[^\]]+\]/g, '')
+      .replace(/[#*`_>~=\-[\]()]/g, ' ')
+      .replace(/\s+/g, '')
+    return clean.length >= 20
+  }
+
+  // Determine section types with strict conflict detection
+  type SectionType =
+    | 'purpose'
+    | 'integration'
+    | 'alternatives'
+    | 'tradeoffs_and_failures'
+    | 'tradeoffs'
+    | 'failures'
+    | 'other'
+
+  const classifyHeading = (rawTitle: string): SectionType => {
+    const title = rawTitle.replace(/[*_`]/g, '').trim().toLowerCase()
+
+    const hasPurposeKw =
+      title.includes('purpose') || (title.includes('role') && title.includes('fit'))
+    const hasIntegrationKw = title.includes('integration') || title.includes('topology')
+    const hasAlternativesKw = title.includes('alternative')
+    const hasTradeoffsKw =
+      title.includes('trade-off') || title.includes('tradeoff') || title.includes('trade off')
+    const hasFailuresKw =
+      title.includes('failure') ||
+      title.includes('risk') ||
+      title.includes('operational') ||
+      title.includes('mitigation')
+
+    // Misleading heading check: a heading cannot combine mutually exclusive sections
+    const distinctCategoriesPresent = [
+      hasPurposeKw,
+      hasIntegrationKw,
+      hasAlternativesKw,
+      hasTradeoffsKw && !hasFailuresKw,
+    ].filter(Boolean).length
+
+    if (distinctCategoriesPresent > 1) {
+      // Misleading conflated heading
+      return 'other'
+    }
+
+    if (hasTradeoffsKw && hasFailuresKw) {
+      if (hasPurposeKw || hasIntegrationKw || hasAlternativesKw) {
+        return 'other'
+      }
+      return 'tradeoffs_and_failures'
+    }
+
+    if (hasPurposeKw) return 'purpose'
+    if (hasIntegrationKw) return 'integration'
+    if (hasAlternativesKw) return 'alternatives'
+    if (hasTradeoffsKw) return 'tradeoffs'
+    if (hasFailuresKw) return 'failures'
+
+    return 'other'
+  }
+
+  // Track unique section indices fulfilling each requirement
+  let purposeIdx: number | null = null
+  let integrationIdx: number | null = null
+  let alternativesIdx: number | null = null
+  let combinedTradeoffsFailuresIdx: number | null = null
+  let separateTradeoffsIdx: number | null = null
+  let separateFailuresIdx: number | null = null
+
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i]
+    if (!isSubstantive(sec.content)) {
+      continue
+    }
+
+    const type = classifyHeading(sec.title)
+
+    if (type === 'purpose' && purposeIdx === null) {
+      purposeIdx = i
+    } else if (type === 'integration' && integrationIdx === null) {
+      integrationIdx = i
+    } else if (type === 'alternatives' && alternativesIdx === null) {
+      alternativesIdx = i
+    } else if (type === 'tradeoffs_and_failures' && combinedTradeoffsFailuresIdx === null) {
+      combinedTradeoffsFailuresIdx = i
+    } else if (type === 'tradeoffs' && separateTradeoffsIdx === null) {
+      separateTradeoffsIdx = i
+    } else if (type === 'failures' && separateFailuresIdx === null) {
+      separateFailuresIdx = i
+    }
+  }
+
+  const hasPurpose = purposeIdx !== null
+  const hasIntegration = integrationIdx !== null
+  const hasAlternatives = alternativesIdx !== null
+  const hasTradeoffsAndFailures =
+    combinedTradeoffsFailuresIdx !== null ||
+    (separateTradeoffsIdx !== null && separateFailuresIdx !== null && separateTradeoffsIdx !== separateFailuresIdx)
+
+  const missingSections: string[] = []
+  if (!hasPurpose) {
+    missingSections.push('Purpose & Fit')
+  }
+  if (!hasIntegration) {
+    missingSections.push('Architectural Integration')
+  }
+  if (!hasAlternatives) {
+    missingSections.push('Evaluated Alternatives')
+  }
+  if (!hasTradeoffsAndFailures) {
+    missingSections.push('Key Trade-offs & Failure Modes')
+  }
+
+  if (missingSections.length > 0) {
+    throw new ArchitectureValidationError(
+      `Component explanation is incomplete: missing required sections or substantive content (${missingSections.join(', ')}).`,
+      missingSections.map((sec) => ({
+        field: 'explanation',
+        message: `Missing or incomplete required section: "${sec}".`,
+        code: 'incomplete_explanation_section',
+      })),
+      'output'
+    )
+  }
 }
 
 /**
@@ -58,7 +243,6 @@ export interface ExplainExecutionOptions {
 export class ComponentExplainer {
   private readonly retriever: SemanticRetriever
   private readonly generationProvider: GenerationProvider
-  lastEstimatedEmbeddingTokens?: number
 
   constructor(deps: ComponentExplainerDependencies) {
     this.retriever = deps.retriever
@@ -153,8 +337,8 @@ export class ComponentExplainer {
     const outgoing = architecture.connections.filter((c) => c.sourceComponentId === component.id)
     const relatedIds = new Set<string>()
 
+    sections.push(`## Architectural Integration`)
     if (incoming.length > 0 || outgoing.length > 0) {
-      sections.push(`## Architectural Integration`)
       if (incoming.length > 0) {
         sections.push(`**Upstream Integration:**`)
         for (const inc of incoming) {
@@ -177,35 +361,49 @@ export class ComponentExplainer {
           )
         }
       }
+    } else {
+      sections.push(
+        `This component operates independently or connections have not been explicitly declared in the architecture topology.`
+      )
     }
 
     // 4. Evaluated Alternatives
+    sections.push(`## Evaluated Alternatives`)
     if (component.alternatives && component.alternatives.length > 0) {
-      sections.push(`## Evaluated Alternatives`)
       for (const alt of component.alternatives) {
         sections.push(`- **${alt.name}**: ${alt.rationale || 'Considered during architectural design.'}`)
       }
+    } else {
+      sections.push(`No alternative technologies were evaluated for this component in the declared architecture.`)
     }
 
     // 5. Accepted Trade-offs
+    sections.push(`## Key Trade-Offs & Operational Considerations`)
     if (component.tradeOffs && component.tradeOffs.length > 0) {
-      sections.push(`## Key Trade-Offs & Operational Considerations`)
       for (const to of component.tradeOffs) {
         sections.push(`- ${to}`)
       }
+    } else {
+      sections.push(
+        `- Standard operational trade-offs apply for this component type in the declared architecture.`
+      )
     }
 
     // 6. Relevant Failure Modes & Risks
+    sections.push(`## Failure Modes & Mitigations`)
     const relevantRisks = architecture.risks.filter(
       (r) => r.affectedComponentIds?.includes(component.id)
     )
     if (relevantRisks.length > 0) {
-      sections.push(`## Failure Modes & Mitigations`)
       for (const risk of relevantRisks) {
         sections.push(
           `- **${risk.title}** [${risk.severity.toUpperCase()} / ${risk.category}]: ${risk.description}${risk.mitigation ? ` *Mitigation: ${risk.mitigation}*` : ''}`
         )
       }
+    } else {
+      sections.push(
+        `- Standard operational failure modes apply for this component type under high-concurrency workloads.`
+      )
     }
 
     // Filter relevant sections if a specific focus is requested
@@ -273,7 +471,6 @@ export class ComponentExplainer {
     request: ExplainComponentRequest,
     options?: ExplainExecutionOptions
   ): Promise<ExplainComponentResponse> {
-    this.lastEstimatedEmbeddingTokens = undefined
 
     // 1. Validate request payload against canonical schema
     const requestValidation = explainComponentRequestSchema.safeParse(request)
@@ -321,7 +518,12 @@ export class ComponentExplainer {
         topK: 5,
         minScore: 0.5,
       })
-      this.lastEstimatedEmbeddingTokens = retrievalResult.estimatedQueryEmbeddingTokens
+      if (retrievalResult.estimatedQueryEmbeddingTokens !== undefined) {
+        options?.onTelemetry?.({
+          estimatedEmbeddingTokens: retrievalResult.estimatedQueryEmbeddingTokens,
+          embeddingCategory: 'query',
+        })
+      }
     } catch (err) {
       if (err instanceof GenerationProviderError) {
         throw err
@@ -409,6 +611,9 @@ export class ComponentExplainer {
         }
       }
     }
+
+    // Validate that the output meets completeness requirements (four sections with substantive content)
+    validateExplanationCompleteness(explanationText)
 
     // 8. Citation Resolution (Subphase 8.4):
     // Collect authoritative citations pool from architecture and active retrieval
