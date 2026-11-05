@@ -270,7 +270,19 @@ test('valid component explanation generation with retrieval and literature citat
 
   const mockProvider = new CallbackGenerationProvider(
     () => JSON.stringify({
-      explanation: '## Purpose & Fit\nPostgreSQL handles ACID transactions with strong consistency [CITE:chk-dynamo-001].\n\n## Evaluated Alternatives\nCompared against Dynamo-style eventual consistency.\n\n## Key Trade-Offs\nSacrifices write availability for consistency.',
+      explanation: `
+## Purpose & Fit
+PostgreSQL handles ACID transactions with strong consistency [CITE:chk-dynamo-001].
+
+## Architectural Integration
+Integrates directly downstream from the API Gateway and routes requests to persistent disks.
+
+## Evaluated Alternatives
+- **DynamoDB**: Evaluated and compared against Dynamo-style eventual consistency.
+
+## Key Trade-Offs & Failure Modes
+- Sacrifices write availability for consistency under network partitions.
+      `.trim(),
       citedIds: ['chk-dynamo-001'],
       relatedComponentIds: ['cmp-gateway'],
     })
@@ -321,7 +333,19 @@ test('empty or insufficient retrieval evidence is disclosed transparently', asyn
 
   const mockProvider = new MockGenerationProvider({
     mockResponse: JSON.stringify({
-      explanation: '## Purpose\nComponent operates as an ingress gateway.',
+      explanation: `
+## Purpose & Fit
+Component operates as an ingress gateway.
+
+## Architectural Integration
+Ingress point for upstream clients routing to internal microservices.
+
+## Evaluated Alternatives
+- **Direct Access**: Rejected due to security and connection scaling risks.
+
+## Key Trade-offs & Failure Modes
+- Single point of failure if not deployed in multi-AZ redundancy.
+      `.trim(),
       citedIds: [],
     }),
   })
@@ -383,12 +407,17 @@ test('malformed model output gracefully falls back to text extraction', async ()
 
   // Provider returns unformatted raw markdown instead of valid JSON
   const rawMarkdown = `
-## Architectural Overview
+## Purpose & Fit
 The PostgreSQL database serves as the transactional ledger.
-It guarantees strict serializability [CITE:chk-dynamo-001].
 
-## Trade-Offs
-High write workloads require sharding.
+## Architectural Integration
+Direct downstream integration with application services over connection pool.
+
+## Evaluated Alternatives
+- **MongoDB**: Evaluated but rejected for lack of serializability.
+
+## Key Trade-Offs & Failure Modes
+High write workloads require sharding [CITE:chk-dynamo-001].
 `
   const mockProvider = new MockGenerationProvider({ mockResponse: rawMarkdown })
 
@@ -421,7 +450,19 @@ test('unsupported and fabricated citation IDs are filtered out', async () => {
   // Model hallucinates fake citation ID and URL
   const mockProvider = new MockGenerationProvider({
     mockResponse: JSON.stringify({
-      explanation: 'Explanation with fake citation [CITE:cite-fabricated-999].',
+      explanation: `
+## Purpose & Fit
+PostgreSQL serves as primary transactional store [CITE:cite-fabricated-999].
+
+## Architectural Integration
+Receives writes from order processing service over secure TLS.
+
+## Evaluated Alternatives
+- **MySQL**: Evaluated for simpler replication but PostgreSQL preferred.
+
+## Key Trade-offs & Failure Modes
+- Connection pooling exhaustion requires proxy layer.
+      `.trim(),
       citedIds: ['chk-dynamo-001', 'cite-fabricated-999'],
     }),
   })
@@ -918,7 +959,22 @@ test('fast-path decision matrix: complete context reuses architecture data acros
 test('fast-path decision matrix: explicit forceGeneration or custom query always bypasses fast path', async () => {
   const { retriever } = setupMockRetriever()
   const mockProvider = new CallbackGenerationProvider(
-    () => JSON.stringify({ explanation: 'Deep literature insight', citedIds: ['chk-dynamo-001'] })
+    () => JSON.stringify({
+      explanation: `
+## Purpose & Fit
+Deep literature insight into PostgreSQL persistence mechanisms.
+
+## Architectural Integration
+Directly coupled to upstream transaction managers and downstream storage.
+
+## Evaluated Alternatives
+- **Cassandra**: Evaluated for distributed write throughput.
+
+## Key Trade-offs & Failure Modes
+- Single writer bottleneck limits vertical write scaling.
+      `.trim(),
+      citedIds: ['chk-dynamo-001'],
+    })
   )
   const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
   const arch = createSampleArchitecture()
@@ -961,7 +1017,22 @@ test('fast-path decision matrix: explicit forceGeneration or custom query always
 test('fast-path decision matrix: incomplete component context triggers retrieval and LLM generation', async () => {
   const { retriever } = setupMockRetriever()
   const mockProvider = new CallbackGenerationProvider(
-    () => JSON.stringify({ explanation: 'Generated explanation', citedIds: [] })
+    () => JSON.stringify({
+      explanation: `
+## Purpose & Fit
+Generated explanation for bare component metadata.
+
+## Architectural Integration
+Isolated service component within system architecture.
+
+## Evaluated Alternatives
+- **Alternative 1**: Evaluated during system design.
+
+## Key Trade-offs & Failure Modes
+- Failure modes follow standard microservice operational profiles.
+      `.trim(),
+      citedIds: [],
+    })
   )
   const explainer = new ComponentExplainer({ retriever, generationProvider: mockProvider })
   const arch = createSampleArchitecture()
@@ -1055,7 +1126,19 @@ test('citation integrity: fabricated citation IDs in model output are filtered o
   const { retriever } = setupMockRetriever()
   const mockProvider = new CallbackGenerationProvider(
     () => JSON.stringify({
-      explanation: 'PostgreSQL provides serializable ACID guarantees [CITE:chk-dynamo-001]. Fabricated engine claimed magic [CITE:fake-uuid-99999].',
+      explanation: `
+## Purpose & Fit
+PostgreSQL provides serializable ACID guarantees [CITE:chk-dynamo-001]. Fabricated engine claimed magic [CITE:fake-uuid-99999].
+
+## Architectural Integration
+Directly connected downstream from API gateway.
+
+## Evaluated Alternatives
+- **MySQL**: Evaluated for row replication.
+
+## Key Trade-offs & Failure Modes
+- Failover latency requires automated cluster coordinator.
+      `.trim(),
       citedIds: ['chk-dynamo-001', 'fake-uuid-99999'],
     })
   )
@@ -1079,7 +1162,19 @@ test('citation integrity: empty model citations never fabricate fallback citatio
   const { retriever } = setupMockRetriever()
   const mockProvider = new CallbackGenerationProvider(
     () => JSON.stringify({
-      explanation: 'Pure architectural synthesis without direct citations from retrieved evidence.',
+      explanation: `
+## Purpose & Fit
+Pure architectural synthesis without direct citations from retrieved evidence.
+
+## Architectural Integration
+Integrated with application server instances.
+
+## Evaluated Alternatives
+- **Cassandra**: Evaluated but rejected.
+
+## Key Trade-offs & Failure Modes
+- Operational complexity of clustering.
+      `.trim(),
       citedIds: [],
     })
   )
@@ -1100,7 +1195,19 @@ test('citation integrity: conflicting citation records prioritize fresh retrieva
   const { retriever } = setupMockRetriever()
   const mockProvider = new CallbackGenerationProvider(
     () => JSON.stringify({
-      explanation: 'Explanation referencing Dynamo [CITE:chk-dynamo-001].',
+      explanation: `
+## Purpose & Fit
+Explanation referencing Dynamo [CITE:chk-dynamo-001].
+
+## Architectural Integration
+Receives transactions from payment workers.
+
+## Evaluated Alternatives
+- **ScyllaDB**: Evaluated for C++ latency profile.
+
+## Key Trade-offs & Failure Modes
+- Hot partition bottleneck under unbalanced partition keys.
+      `.trim(),
       citedIds: ['chk-dynamo-001'],
     })
   )
@@ -1237,7 +1344,19 @@ test('citation provenance: distinct resolution of architecture-only citations ve
   // 1. Both architecture citations and freshly retrieved citations are cited
   const mockProvider = new CallbackGenerationProvider(
     () => JSON.stringify({
-      explanation: 'PostgreSQL relies on ACID transactions [CITE:cite-ddia-01], whereas Dynamo sacrifices strict consistency for availability [CITE:chk-dynamo-001].',
+      explanation: `
+## Purpose & Fit
+PostgreSQL relies on ACID transactions [CITE:cite-ddia-01], whereas Dynamo sacrifices strict consistency for availability [CITE:chk-dynamo-001].
+
+## Architectural Integration
+Operates as core persistence engine receiving mutations from order service.
+
+## Evaluated Alternatives
+- **DynamoDB**: Evaluated but eventual consistency causes financial drift.
+
+## Key Trade-offs & Failure Modes
+- Vertical scaling limit on single writer instance.
+      `.trim(),
       citedIds: ['cite-ddia-01', 'chk-dynamo-001'],
     })
   )
@@ -1271,7 +1390,19 @@ test('citation provenance: distinct resolution of architecture-only citations ve
   vectorSearchProvider.search = async () => []
   const archOnlyProvider = new CallbackGenerationProvider(
     () => JSON.stringify({
-      explanation: 'PostgreSQL relies on ACID transactions [CITE:cite-ddia-01].',
+      explanation: `
+## Purpose & Fit
+PostgreSQL relies on ACID transactions [CITE:cite-ddia-01].
+
+## Architectural Integration
+Grounded within system topology as the authoritative relational database.
+
+## Evaluated Alternatives
+- **CockroachDB**: Evaluated for distributed consensus.
+
+## Key Trade-offs & Failure Modes
+- Multi-region replication latency requires read replica routing.
+      `.trim(),
       citedIds: ['cite-ddia-01'],
     })
   )
@@ -1344,7 +1475,19 @@ test('candidate citation resolution: inline [CITE:id] tags in JSON explanation a
   const { retriever } = setupMockRetriever()
   const mockProvider = new CallbackGenerationProvider(
     () => JSON.stringify({
-      explanation: 'PostgreSQL relies on serializable transactions [CITE:chk-dynamo-001] and avoids fabricated claims [CITE:fake-uuid-999].',
+      explanation: `
+## Purpose & Fit
+PostgreSQL relies on serializable transactions [CITE:chk-dynamo-001] and avoids fabricated claims [CITE:fake-uuid-999].
+
+## Architectural Integration
+Integrates with ingestion gateway and downstream accounting ledgers.
+
+## Evaluated Alternatives
+- **Redis**: In-memory cache evaluated only for transient state.
+
+## Key Trade-offs & Failure Modes
+- Connection pool limits require PgBouncer deployment.
+      `.trim(),
       citedIds: [],
     })
   )
@@ -1373,7 +1516,19 @@ test('deep analysis request: custom user query bypasses fast path and embeds que
       // Assert that custom query is embedded in the prompt delivered to the model
       assert.ok(prompt.userPrompt.includes('User Specific Question: How does write amplification impact SSD endurance under high throughput?'))
       return JSON.stringify({
-        explanation: 'Write amplification causes SSD wear [CITE:chk-dynamo-001].',
+        explanation: `
+## Purpose & Fit
+Write amplification causes SSD wear [CITE:chk-dynamo-001].
+
+## Architectural Integration
+Storage engine interfaces with NVMe SSD arrays.
+
+## Evaluated Alternatives
+- **B-Tree Engines**: Evaluated for lower write amplification on random updates.
+
+## Key Trade-offs & Failure Modes
+- High write volume accelerates drive endurance degradation.
+        `.trim(),
         citedIds: ['chk-dynamo-001'],
       })
     }
