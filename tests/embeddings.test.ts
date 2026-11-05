@@ -8,6 +8,7 @@ import {
   MockEmbeddingProvider,
   WorkersAIEmbeddingProvider,
 } from '../ingestion/embeddings.ts'
+import { GenerationProviderError } from '../generation/types.ts'
 
 test('MockEmbeddingProvider outputs vectors matching specified dimensions', async () => {
   const provider = new MockEmbeddingProvider({ dimensions: 768 })
@@ -198,3 +199,163 @@ test('WorkersAIEmbeddingProvider throws on non-finite vector components', async 
     globalThis.fetch = originalFetch
   }
 })
+
+// ============================================================================
+// PHASE 11.5 PASS 3.2: EMBEDDING DAILY-QUOTA FAST-FAIL & ERROR CLASSIFICATION
+// ============================================================================
+
+test('Phase 11.5 Pass 3.2: WorkersAIEmbeddingProvider REST path fails immediately on daily quota exhaustion with 0 retries and QUOTA_EXHAUSTED', async () => {
+  const originalFetch = globalThis.fetch
+  let fetchCallCount = 0
+
+  try {
+    globalThis.fetch = (async () => {
+      fetchCallCount++
+      return {
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify({
+          errors: [{ code: 10016, message: 'Daily neuron quota exceeded for model @cf/baai/bge-base-en-v1.5' }],
+        }),
+      } as unknown as Response
+    }) as typeof fetch
+
+    const provider = new WorkersAIEmbeddingProvider({
+      accountId: 'mock-account',
+      apiToken: 'mock-token',
+      dimensions: 768,
+      maxRetries: 3,
+      throttleDelayMs: 0,
+    })
+
+    await assert.rejects(async () => {
+      await provider.generateEmbeddings(['Test prompt during quota outage'])
+    }, (err: unknown) => {
+      assert.ok(err instanceof GenerationProviderError)
+      assert.equal(err.code, 'QUOTA_EXHAUSTED')
+      assert.ok(typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0)
+      assert.ok(typeof err.resetEpochSeconds === 'number' && err.resetEpochSeconds > 0)
+      assert.ok(err.message.includes('00:00 UTC'))
+      return true
+    })
+
+    // CRITICAL: Must NOT retry when daily quota is exhausted!
+    assert.equal(fetchCallCount, 1, 'Daily quota exhaustion must fail immediately with 0 retries')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Phase 11.5 Pass 3.2: WorkersAIEmbeddingProvider REST path preserves exponential retries on temporary UPSTREAM_RATE_LIMITED', async () => {
+  const originalFetch = globalThis.fetch
+  let fetchCallCount = 0
+
+  try {
+    globalThis.fetch = (async () => {
+      fetchCallCount++
+      if (fetchCallCount < 3) {
+        return {
+          ok: false,
+          status: 429,
+          headers: new Headers({ 'content-type': 'application/json', 'retry-after': '1' }),
+          text: async () => JSON.stringify({
+            errors: [{ code: 10016, message: 'Rate limit exceeded' }],
+          }),
+        } as unknown as Response
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          result: {
+            data: [new Array(768).fill(0.333)],
+          },
+        }),
+      } as unknown as Response
+    }) as typeof fetch
+
+    const provider = new WorkersAIEmbeddingProvider({
+      accountId: 'mock-account',
+      apiToken: 'mock-token',
+      dimensions: 768,
+      maxRetries: 3,
+      throttleDelayMs: 0,
+    })
+
+    const vectors = await provider.generateEmbeddings(['Test transient rate limit'])
+    assert.equal(vectors.length, 1)
+    assert.equal(vectors[0]?.length, 768)
+    assert.equal(fetchCallCount, 3, 'Must retry on temporary upstream rate limiting until success')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Phase 11.5 Pass 3.2: WorkersAIEmbeddingProvider binding path normalizes daily quota exhaustion to QUOTA_EXHAUSTED', async () => {
+  const mockAiBinding = {
+    async run() {
+      throw new Error('Workers AI binding execution failed: 10016: Daily neuron quota exceeded')
+    },
+  }
+
+  const provider = new WorkersAIEmbeddingProvider({
+    binding: mockAiBinding,
+    dimensions: 768,
+  })
+
+  await assert.rejects(async () => {
+    await provider.generateEmbeddings(['Test binding quota exhaustion'])
+  }, (err: unknown) => {
+    assert.ok(err instanceof GenerationProviderError)
+    assert.equal(err.code, 'QUOTA_EXHAUSTED')
+    assert.ok(typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0)
+    assert.ok(err.message.includes('00:00 UTC'))
+    return true
+  })
+})
+
+test('Phase 11.5 Pass 3.2: WorkersAIEmbeddingProvider binding path normalizes temporary rate limit to UPSTREAM_RATE_LIMITED', async () => {
+  const mockAiBinding = {
+    async run() {
+      throw new Error('Workers AI binding execution failed: 10016: Rate limit exceeded')
+    },
+  }
+
+  const provider = new WorkersAIEmbeddingProvider({
+    binding: mockAiBinding,
+    dimensions: 768,
+  })
+
+  await assert.rejects(async () => {
+    await provider.generateEmbeddings(['Test binding rate limit'])
+  }, (err: unknown) => {
+    assert.ok(err instanceof GenerationProviderError)
+    assert.equal(err.code, 'UPSTREAM_RATE_LIMITED')
+    return true
+  })
+})
+
+test('Phase 11.5 Pass 3.2: WorkersAIEmbeddingProvider preserves AbortError immediately without retrying or wrapping', async () => {
+  const mockAiBinding = {
+    async run() {
+      const abortErr = new Error('The operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    },
+  }
+
+  const provider = new WorkersAIEmbeddingProvider({
+    binding: mockAiBinding,
+    dimensions: 768,
+  })
+
+  await assert.rejects(async () => {
+    await provider.generateEmbeddings(['Test abort propagation'])
+  }, (err: unknown) => {
+    assert.ok(err instanceof Error)
+    assert.equal(err.name, 'AbortError')
+    return true
+  })
+})
+
