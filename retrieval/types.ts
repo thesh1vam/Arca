@@ -122,6 +122,8 @@ export interface RetrievalResult {
   readonly sourcesIncluded: readonly string[]
   /** Total execution duration in milliseconds */
   readonly executionTimeMs: number
+  /** Estimated token consumption for query embedding (Math.ceil(queryLength / 4)) */
+  readonly estimatedQueryEmbeddingTokens?: number
 }
 
 /**
