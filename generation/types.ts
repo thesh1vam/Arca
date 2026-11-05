@@ -13,6 +13,9 @@ export interface GenerationPrompt {
   readonly userPrompt: string
 }
 
+import type { EmbeddingTelemetry } from '../observability/telemetry.ts'
+export type { EmbeddingTelemetry }
+
 export interface GenerationUsage {
   readonly model?: string
   readonly promptTokens?: number

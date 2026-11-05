@@ -33,7 +33,6 @@ export class SemanticRetriever {
   private readonly embeddingProvider: EmbeddingProvider
   private readonly vectorSearchProvider: VectorSearchProvider
   private readonly hydrationProvider: ChunkHydrationProvider
-  lastEstimatedQueryTokens?: number
 
   constructor(deps: SemanticRetrieverDependencies) {
     this.embeddingProvider = deps.embeddingProvider
@@ -66,7 +65,6 @@ export class SemanticRetriever {
 
     // 2. Query embedding generation
     const estimatedQueryEmbeddingTokens = Math.ceil(cleanQuery.length / 4)
-    this.lastEstimatedQueryTokens = estimatedQueryEmbeddingTokens
 
     let vectors: readonly number[][]
     try {
