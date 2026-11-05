@@ -61,4 +61,5 @@ export const retrievalResultSchema: z.ZodType<RetrievalResult> = z.object({
   estimatedTokens: z.number(),
   sourcesIncluded: z.array(z.string()),
   executionTimeMs: z.number(),
+  estimatedQueryEmbeddingTokens: z.number().optional(),
 })
