@@ -26,7 +26,7 @@ import {
   buildArchitecturePrompt,
   buildSelfConnectionCorrectionPrompt,
 } from './prompt.ts'
-import type { GenerationProvider, GenerationUsage } from './types.ts'
+import type { GenerationProvider, GenerationUsage, EmbeddingTelemetry } from './types.ts'
 import {
   ArchitectureValidationError,
   GenerationError,
@@ -79,7 +79,6 @@ export function buildRetrievalQueryFromRequirements(requirements: Requirements):
 export class ArchitectureGenerator {
   private readonly retriever: SemanticRetriever
   private readonly generationProvider: GenerationProvider
-  lastEstimatedEmbeddingTokens?: number
 
   constructor(deps: ArchitectureGeneratorDependencies) {
     this.retriever = deps.retriever
@@ -143,6 +142,7 @@ export class ArchitectureGenerator {
     executionOptions?: {
       signal?: AbortSignal
       onUsage?: (usage: GenerationUsage) => void
+      onTelemetry?: (telemetry: EmbeddingTelemetry) => void
     }
   ): Promise<GenerateArchitectureResponse> {
     if (executionOptions?.signal?.aborted) {
@@ -170,8 +170,6 @@ export class ArchitectureGenerator {
       throw abortErr
     }
 
-    this.lastEstimatedEmbeddingTokens = undefined
-
     // 2. Semantic Retrieval from Phase 5 Knowledge Base
     let retrievalResult: RetrievalResult
     const queryText = buildRetrievalQueryFromRequirements(requirements)
@@ -182,7 +180,12 @@ export class ArchitectureGenerator {
         topK: 5,
         minScore: 0.5,
       })
-      this.lastEstimatedEmbeddingTokens = retrievalResult.estimatedQueryEmbeddingTokens
+      if (retrievalResult.estimatedQueryEmbeddingTokens !== undefined) {
+        executionOptions?.onTelemetry?.({
+          estimatedEmbeddingTokens: retrievalResult.estimatedQueryEmbeddingTokens,
+          embeddingCategory: 'query',
+        })
+      }
     } catch (err) {
       if (err instanceof GenerationProviderError) {
         throw err

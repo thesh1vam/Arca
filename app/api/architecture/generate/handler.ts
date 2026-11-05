@@ -18,7 +18,7 @@ import {
   GenerationProviderError,
   resolveCloudflareEnv,
 } from '../../../../generation/index.ts'
-import type { CloudflareEnv, GenerationUsage } from '../../../../generation/index.ts'
+import type { CloudflareEnv, GenerationUsage, EmbeddingTelemetry } from '../../../../generation/index.ts'
 import { generateArchitectureRequestSchema } from '../../../../validation/contracts.ts'
 import { classifyDependency, createResponseAnnotator } from '../../logger.ts'
 import {
@@ -272,6 +272,7 @@ export async function handleGenerateRequest(
 
   // 6. Execute generation pipeline
   let capturedUsage: GenerationUsage | undefined
+  let capturedTelemetry: EmbeddingTelemetry | undefined
   try {
     if (request.signal?.aborted) {
       const abortErr = new Error('Client cancelled the request.')
@@ -285,6 +286,9 @@ export async function handleGenerateRequest(
         signal: request.signal,
         onUsage: (usage) => {
           capturedUsage = accumulateUsage(capturedUsage, usage)
+        },
+        onTelemetry: (telemetry) => {
+          capturedTelemetry = telemetry
         },
       }
     )
@@ -305,8 +309,8 @@ export async function handleGenerateRequest(
 
     return obs.annotate(successResponse, {
       usage: capturedUsage,
-      estimatedEmbeddingTokens: generator.lastEstimatedEmbeddingTokens,
-      embeddingCategory: generator.lastEstimatedEmbeddingTokens !== undefined ? 'query' : undefined,
+      estimatedEmbeddingTokens: capturedTelemetry?.estimatedEmbeddingTokens,
+      embeddingCategory: capturedTelemetry?.embeddingCategory,
     })
   } catch (err) {
     if (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
