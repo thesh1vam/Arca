@@ -512,7 +512,22 @@ test('POST /api/component/explain: enforces 20 requests per 60s limit', async ()
   const explainer = new ComponentExplainer({
     retriever: createTestRetriever(),
     generationProvider: new MockGenerationProvider({
-      mockResponse: 'Explanation markdown',
+      mockResponse: JSON.stringify({
+        explanation: `
+## Purpose & Fit
+The gateway component manages edge traffic routing and client throttling.
+
+## Architectural Integration
+Integrates directly upstream from backend microservices over TLS.
+
+## Evaluated Alternatives
+- **Direct Edge Routing**: Evaluated but rejected for security boundaries.
+
+## Key Trade-offs & Failure Modes
+- Single point of edge failure without multi-region deployment.
+        `.trim(),
+        citedIds: [],
+      }),
     }),
   })
 
