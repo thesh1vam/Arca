@@ -23,7 +23,6 @@ import {
 export interface EmbeddingProvider {
   readonly modelId: string
   readonly dimensions: number
-  readonly lastEstimatedTokens?: number
   generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]>
 }
 
@@ -60,7 +59,6 @@ export type WorkersAIEmbeddingConfig =
 export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
   readonly modelId: string
   readonly dimensions: number
-  lastEstimatedTokens?: number
   private readonly binding?: AiBinding
   private readonly accountId: string
   private readonly apiToken: string
@@ -80,8 +78,6 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
   }
 
   async generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]> {
-    const totalChars = texts.reduce((sum, t) => sum + t.length, 0)
-    this.lastEstimatedTokens = Math.ceil(totalChars / 4)
     if (texts.length === 0) return []
 
     const allVectors: number[][] = []
@@ -309,7 +305,6 @@ export class WorkersAIEmbeddingProvider implements EmbeddingProvider {
 export class MockEmbeddingProvider implements EmbeddingProvider {
   readonly modelId: string
   readonly dimensions: number
-  lastEstimatedTokens?: number
 
   constructor(options?: { readonly modelId?: string; readonly dimensions?: number }) {
     this.modelId = options?.modelId ?? DEFAULT_EMBEDDING_MODEL
@@ -317,8 +312,6 @@ export class MockEmbeddingProvider implements EmbeddingProvider {
   }
 
   async generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]> {
-    const totalChars = texts.reduce((sum, t) => sum + t.length, 0)
-    this.lastEstimatedTokens = Math.ceil(totalChars / 4)
     return texts.map((text) => this.generateDeterministicVector(text))
   }
 
