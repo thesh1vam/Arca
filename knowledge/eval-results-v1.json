@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "generatedAt": "2026-10-26T18:41:00.898Z",
+    "generatedAt": "2026-11-03T14:30:16.085Z",
     "datasetName": "arca-rag-evaluation-dataset-v1",
     "datasetVersion": "1.0.0",
     "description": "Authoritative evaluation dataset for Arca RAG retrieval pipeline grounded in the 16 verified corpus chunks.",
@@ -255,7 +255,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 0
+      "executionTimeMs": 1
     },
     {
       "queryId": "eval-06",
@@ -324,7 +324,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-09",
@@ -485,7 +485,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 0
+      "executionTimeMs": 1
     },
     {
       "queryId": "eval-16",
@@ -603,7 +603,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-21",
@@ -810,7 +810,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 0
+      "executionTimeMs": 1
     },
     {
       "queryId": "eval-30",
@@ -879,7 +879,7 @@
       "firstRelevantRank": 1,
       "hitAt3": true,
       "reciprocalRank": 1,
-      "executionTimeMs": 1
+      "executionTimeMs": 0
     },
     {
       "queryId": "eval-33",
