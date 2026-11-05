@@ -17,11 +17,14 @@ import type { Architecture } from '../domain/architecture.ts'
 import type { Requirements } from '../domain/requirements.ts'
 import {
   deriveClientKey,
+  deriveNativeClientKey,
+  extractClientIp,
   InMemoryRateLimiter,
   CloudflareNativeRateLimiter,
   createRateLimitErrorResponse,
   applyRateLimitHeaders,
   RATE_LIMIT_CONFIGS,
+  resolveRateLimiter,
   type RateLimitBinding,
 } from '../app/api/rate-limiter.ts'
 import { handleGenerateRequest } from '../app/api/architecture/generate/handler.ts'
@@ -279,7 +282,7 @@ test('CloudflareNativeRateLimiter: delegates to native binding when available', 
   const decision = await nativeLimiter.check(req, RATE_LIMIT_CONFIGS.architectureGenerate)
   assert.equal(decision.allowed, true)
   assert.equal(decision.source, 'native')
-  assert.equal(boundKey, '/api/architecture/generate:198.51.100.42')
+  assert.equal(boundKey, 'rate_limit:198.51.100.42')
 })
 
 test('CloudflareNativeRateLimiter: returns 429 decision when native binding reports limit exceeded', async () => {
@@ -546,3 +549,162 @@ test('POST /api/component/explain: enforces 20 requests per 60s limit', async ()
   assert.equal(res21.status, 429)
   assert.equal(res21.headers.get('x-ratelimit-remaining'), '0')
 })
+
+// ============================================================================
+// 6. PHASE 11.5 PASS 3.2: SHARED NATIVE RATE LIMITING & FALLBACK SEMANTICS
+// ============================================================================
+
+test('Phase 11.5 Pass 3.2: CloudflareNativeRateLimiter enforces shared key across generation, QA, and explanation', async () => {
+  const boundKeys: string[] = []
+  const mockBinding: RateLimitBinding = {
+    limit: async ({ key }) => {
+      boundKeys.push(key)
+      return { success: true }
+    },
+  }
+
+  const nativeLimiter = new CloudflareNativeRateLimiter(mockBinding)
+  const clientIp = '203.0.113.195'
+
+  // Request 1: Generation route
+  const genReq = new Request('http://localhost/api/architecture/generate', {
+    method: 'POST',
+    headers: { 'cf-connecting-ip': clientIp },
+  })
+  assert.equal(extractClientIp(genReq), clientIp)
+  assert.equal(deriveNativeClientKey(clientIp), 'rate_limit:203.0.113.195')
+
+  const genDec = await nativeLimiter.check(genReq, RATE_LIMIT_CONFIGS.architectureGenerate)
+  assert.equal(genDec.allowed, true)
+  assert.equal(genDec.source, 'native')
+  assert.equal(genDec.limit, 25)
+  assert.equal(genDec.clientKey, 'rate_limit:203.0.113.195')
+
+  // Request 2: Q&A route
+  const qaReq = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: { 'cf-connecting-ip': clientIp },
+  })
+  const qaDec = await nativeLimiter.check(qaReq, RATE_LIMIT_CONFIGS.qa)
+  assert.equal(qaDec.allowed, true)
+  assert.equal(qaDec.source, 'native')
+  assert.equal(qaDec.limit, 25)
+  assert.equal(qaDec.clientKey, 'rate_limit:203.0.113.195')
+
+  // Request 3: Component Explanation route
+  const explainReq = new Request('http://localhost/api/component/explain', {
+    method: 'POST',
+    headers: { 'cf-connecting-ip': clientIp },
+  })
+  const expDec = await nativeLimiter.check(explainReq, RATE_LIMIT_CONFIGS.componentExplain)
+  assert.equal(expDec.allowed, true)
+  assert.equal(expDec.source, 'native')
+  assert.equal(expDec.limit, 25)
+  assert.equal(expDec.clientKey, 'rate_limit:203.0.113.195')
+
+  // All three routes must target the EXACT same shared native key without route prefixes
+  assert.deepEqual(boundKeys, [
+    'rate_limit:203.0.113.195',
+    'rate_limit:203.0.113.195',
+    'rate_limit:203.0.113.195',
+  ])
+})
+
+test('Phase 11.5 Pass 3.2: resolveRateLimiter resolves native binding in worker env and falls back in local env', () => {
+  // Case 1: env with RATE_LIMITER binding -> resolves CloudflareNativeRateLimiter
+  const mockBinding: RateLimitBinding = {
+    limit: async () => ({ success: true }),
+  }
+  const workerEnv = { RATE_LIMITER: mockBinding }
+  const limiter = resolveRateLimiter(workerEnv as any)
+  assert.ok(limiter instanceof CloudflareNativeRateLimiter)
+  assert.equal((limiter as CloudflareNativeRateLimiter).nativeLimit, 25)
+
+  // Case 2: env without RATE_LIMITER binding -> resolves InMemoryRateLimiter
+  const localEnv = {}
+  const fallbackLimiter = resolveRateLimiter(localEnv as any)
+  assert.ok(fallbackLimiter instanceof InMemoryRateLimiter)
+
+  // Case 3: undefined env -> resolves InMemoryRateLimiter
+  const undefLimiter = resolveRateLimiter(undefined)
+  assert.ok(undefLimiter instanceof InMemoryRateLimiter)
+})
+
+test('Phase 11.5 Pass 3.2: CloudflareNativeRateLimiter delegates to in-memory fallback when client IP is missing', async () => {
+  let nativeBindingInvoked = false
+  const mockBinding: RateLimitBinding = {
+    limit: async () => {
+      nativeBindingInvoked = true
+      return { success: true }
+    },
+  }
+
+  const fallback = new InMemoryRateLimiter()
+  const nativeLimiter = new CloudflareNativeRateLimiter(mockBinding, fallback)
+
+  // Request without IP headers
+  const reqNoIp = new Request('http://localhost/api/architecture/generate', {
+    method: 'POST',
+  })
+
+  const decision = await nativeLimiter.check(reqNoIp, RATE_LIMIT_CONFIGS.architectureGenerate)
+  // Must NOT invoke native binding with a shared rate_limit:anonymous key
+  assert.equal(nativeBindingInvoked, false)
+  // Must be handled by in-memory fallback
+  assert.equal(decision.source, 'in-memory')
+  assert.equal(decision.allowed, true)
+  assert.equal(decision.limit, 5)
+})
+
+test('Phase 11.5 Pass 3.2: CloudflareNativeRateLimiter fails safe to in-memory fallback when native binding throws', async () => {
+  const throwingBinding: RateLimitBinding = {
+    limit: async () => {
+      throw new Error('Cloudflare edge RateLimiter internal RPC timeout')
+    },
+  }
+
+  const fallback = new InMemoryRateLimiter()
+  const nativeLimiter = new CloudflareNativeRateLimiter(throwingBinding, fallback)
+
+  const req = new Request('http://localhost/api/qa', {
+    method: 'POST',
+    headers: { 'cf-connecting-ip': '198.51.100.88' },
+  })
+
+  // Must not throw; must gracefully fallback to in-memory limiter with route-specific config
+  const decision = await nativeLimiter.check(req, RATE_LIMIT_CONFIGS.qa)
+  assert.equal(decision.allowed, true)
+  assert.equal(decision.source, 'in-memory')
+  assert.equal(decision.limit, 15)
+})
+
+test('Phase 11.5 Pass 3.2: InMemoryRateLimiter maintains strict route-specific quotas per IP in local fallback', async () => {
+  const limiter = new InMemoryRateLimiter()
+  const clientIp = '198.51.100.99'
+
+  // Saturate generation route (limit: 5)
+  for (let i = 0; i < 5; i++) {
+    const req = new Request('http://localhost/api/architecture/generate', {
+      headers: { 'cf-connecting-ip': clientIp },
+    })
+    const dec = await limiter.check(req, RATE_LIMIT_CONFIGS.architectureGenerate)
+    assert.equal(dec.allowed, true)
+  }
+
+  // 6th generation request must be blocked
+  const genBlockedReq = new Request('http://localhost/api/architecture/generate', {
+    headers: { 'cf-connecting-ip': clientIp },
+  })
+  const genBlockedDec = await limiter.check(genBlockedReq, RATE_LIMIT_CONFIGS.architectureGenerate)
+  assert.equal(genBlockedDec.allowed, false)
+  assert.equal(genBlockedDec.remaining, 0)
+
+  // QA route for the same IP must NOT be blocked (independent route bucket in in-memory limiter)
+  const qaReq = new Request('http://localhost/api/qa', {
+    headers: { 'cf-connecting-ip': clientIp },
+  })
+  const qaDec = await limiter.check(qaReq, RATE_LIMIT_CONFIGS.qa)
+  assert.equal(qaDec.allowed, true)
+  assert.equal(qaDec.remaining, 14)
+})
+
