@@ -14,6 +14,7 @@ export type AppScreen =
   | 'onboarding-1'
   | 'onboarding-2'
   | 'onboarding-3'
+  | 'sign-in'
   | 'home'
   | 'workspace'
 

@@ -43,6 +43,7 @@ export interface UiContextValue extends UiState {
   goToScreen1: () => void
   goToScreen2: () => void
   goToScreen3: () => void
+  goToSignIn: () => void
   goToHome: () => void
   goToWorkspace: () => void
   setActiveView: (view: ActiveView) => void
@@ -52,8 +53,17 @@ export interface UiContextValue extends UiState {
 
 const UiContext = createContext<UiContextValue | null>(null)
 
-export function UiProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<UiState>(initialUiState)
+export function UiProvider({
+  children,
+  initialScreen,
+}: {
+  children: ReactNode
+  initialScreen?: AppScreen
+}) {
+  const [state, setState] = useState<UiState>(() => ({
+    ...initialUiState,
+    currentScreen: initialScreen ?? initialUiState.currentScreen,
+  }))
 
   const setScreen = useCallback((screen: AppScreen) => {
     setState((prev) => ({ ...prev, currentScreen: screen }))
@@ -62,6 +72,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const goToScreen1 = useCallback(() => setScreen('onboarding-1'), [setScreen])
   const goToScreen2 = useCallback(() => setScreen('onboarding-2'), [setScreen])
   const goToScreen3 = useCallback(() => setScreen('onboarding-3'), [setScreen])
+  const goToSignIn = useCallback(() => setScreen('sign-in'), [setScreen])
   const goToHome = useCallback(() => setScreen('home'), [setScreen])
   const goToWorkspace = useCallback(() => setScreen('workspace'), [setScreen])
 
@@ -84,6 +95,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
       goToScreen1,
       goToScreen2,
       goToScreen3,
+      goToSignIn,
       goToHome,
       goToWorkspace,
       setActiveView,
@@ -96,6 +108,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
       goToScreen1,
       goToScreen2,
       goToScreen3,
+      goToSignIn,
       goToHome,
       goToWorkspace,
       setActiveView,
@@ -355,9 +368,15 @@ export function useQaState(): QaContextValue {
 // COMPOSED ROOT STATE PROVIDER
 // ============================================================================
 
-export function ArcaStateProvider({ children }: { children: ReactNode }) {
+export function ArcaStateProvider({
+  children,
+  initialScreen,
+}: {
+  children: ReactNode
+  initialScreen?: AppScreen
+}) {
   return (
-    <UiProvider>
+    <UiProvider initialScreen={initialScreen}>
       <RequirementsProvider>
         <ArchitectureProvider>
           <SelectionProvider>
