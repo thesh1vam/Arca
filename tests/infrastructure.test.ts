@@ -229,6 +229,25 @@ test('wrangler.jsonc configures d1_databases binding with real database_id and r
   assert.equal(d1Binding.remote, true, 'DB binding must have remote: true for preview execution')
 })
 
+test('wrangler.jsonc declares RATE_LIMITER binding matching CloudflareEnv and worker types', async () => {
+  const fs = await import('node:fs')
+  const content = fs.readFileSync('wrangler.jsonc', 'utf-8')
+  const sanitized = content.replace(/\/\/.*$/gm, '')
+  const config = JSON.parse(sanitized)
+
+  assert.ok(Array.isArray(config.ratelimits), 'ratelimits must be an array')
+  const rl = config.ratelimits.find((r: { name: string }) => r.name === 'RATE_LIMITER')
+  assert.ok(rl, 'RATE_LIMITER binding must be declared in wrangler.jsonc')
+  assert.equal(rl.simple.limit, 25)
+  assert.equal(rl.simple.period, 60)
+
+  // Verify CloudflareEnv interface typing accommodates RATE_LIMITER
+  const env: CloudflareEnv = {
+    RATE_LIMITER: { limit: async () => ({ success: true }) },
+  }
+  assert.ok(env.RATE_LIMITER)
+})
+
 test('resolveCloudflareEnv extracts real D1 database_id from wrangler.jsonc when env var is unset', async () => {
   const origEnv = { ...process.env }
   try {
