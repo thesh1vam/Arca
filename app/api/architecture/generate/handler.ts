@@ -7,6 +7,7 @@
  * and proactive rate limiting to protect expensive Workers AI / Vectorize / D1 resources.
  */
 
+import { authenticateRequest, type AuthContext } from '../../../../auth/index.ts'
 import type { GenerateArchitectureRequest } from '../../../../contracts/architecture.ts'
 import {
   ArchitectureGenerator,
@@ -88,7 +89,8 @@ export function createProductionGenerator(env?: CloudflareEnv): ArchitectureGene
 export async function handleGenerateRequest(
   request: Request,
   generatorOverride?: ArchitectureGenerator,
-  rateLimiterOverride?: RateLimiter
+  rateLimiterOverride?: RateLimiter,
+  authOverride?: AuthContext | null
 ): Promise<Response> {
   const obs = createResponseAnnotator(request, '/api/architecture/generate')
 
@@ -98,6 +100,22 @@ export async function handleGenerateRequest(
     env = await resolveCloudflareEnv()
   } catch {
     // Non-fatal; env will be undefined
+  }
+
+  // 1.5. Server-side authentication enforcement (Phase 11.7)
+  if (!generatorOverride || authOverride !== undefined || request.headers.has('authorization') || request.headers.has('cookie')) {
+    const authResult = await authenticateRequest(request, env, authOverride)
+    if (authResult instanceof Response) {
+      const isInfraError = authResult.status === 500
+      return obs.annotate(authResult, {
+        error: {
+          code: isInfraError ? 'AUTH_INFRASTRUCTURE_ERROR' : 'UNAUTHORIZED',
+          message: isInfraError
+            ? 'Authentication service temporarily unavailable.'
+            : 'Authentication required. Please sign in with Google.',
+        },
+      })
+    }
   }
 
   // 2. Proactive rate limiting check (before body parsing & expensive compute)
