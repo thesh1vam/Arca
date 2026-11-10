@@ -23,6 +23,7 @@ export interface CloudflareEnv {
   readonly AI?: unknown
   readonly VECTORIZE?: unknown
   readonly DB?: unknown
+  readonly RATE_LIMITER?: unknown
   readonly CLOUDFLARE_ACCOUNT_ID?: string
   readonly CLOUDFLARE_API_TOKEN?: string
   readonly CLOUDFLARE_D1_DATABASE_ID?: string
@@ -63,6 +64,7 @@ export async function resolveCloudflareEnv(): Promise<CloudflareEnv> {
       if (edgeEnv.AI) merged.AI = edgeEnv.AI
       if (edgeEnv.VECTORIZE) merged.VECTORIZE = edgeEnv.VECTORIZE
       if (edgeEnv.DB) merged.DB = edgeEnv.DB
+      if (edgeEnv.RATE_LIMITER) merged.RATE_LIMITER = edgeEnv.RATE_LIMITER
       if (edgeEnv.CLOUDFLARE_ACCOUNT_ID) merged.CLOUDFLARE_ACCOUNT_ID = edgeEnv.CLOUDFLARE_ACCOUNT_ID
       if (edgeEnv.CLOUDFLARE_API_TOKEN) merged.CLOUDFLARE_API_TOKEN = edgeEnv.CLOUDFLARE_API_TOKEN
       if (edgeEnv.CLOUDFLARE_D1_DATABASE_ID) merged.CLOUDFLARE_D1_DATABASE_ID = edgeEnv.CLOUDFLARE_D1_DATABASE_ID
