@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@xyflow/react": "^12.12.0",
+    "better-auth": "^1.7.19",
     "elkjs": "^0.12.0",
     "next": "15.5.27",
     "react": "^19.2.8",
