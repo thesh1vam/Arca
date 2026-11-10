@@ -723,3 +723,135 @@ test('Phase 11.5 Pass 3.2: InMemoryRateLimiter maintains strict route-specific q
   assert.equal(qaDec.remaining, 14)
 })
 
+// ============================================================================
+// 8. PHASE 11.6.2.1: NATIVE RATE LIMITER BINDING RESOLUTION & CONCURRENCY
+// ============================================================================
+
+test('Phase 11.6.2.1: resolveRateLimiter selects CloudflareNativeRateLimiter when RATE_LIMITER is available in CloudflareEnv', async () => {
+  let queriedKey = ''
+  const mockBinding: RateLimitBinding = {
+    limit: async ({ key }) => {
+      queriedKey = key
+      return { success: true }
+    },
+  }
+
+  const env = {
+    RATE_LIMITER: mockBinding,
+  }
+
+  const limiter = resolveRateLimiter(env)
+  assert.ok(limiter instanceof CloudflareNativeRateLimiter)
+  assert.equal((limiter as CloudflareNativeRateLimiter).nativeLimit, 25)
+
+  const req = new Request('http://localhost/api/architecture/generate', {
+    headers: { 'cf-connecting-ip': '203.0.113.10' },
+  })
+
+  const decision = await limiter.check(req, RATE_LIMIT_CONFIGS.architectureGenerate)
+  assert.equal(decision.allowed, true)
+  assert.equal(decision.source, 'native')
+  assert.equal(decision.clientKey, 'rate_limit:203.0.113.10')
+  assert.equal(queriedKey, 'rate_limit:203.0.113.10')
+})
+
+test('Phase 11.6.2.1: resolveRateLimiter selects in-memory fallback when RATE_LIMITER is missing or malformed', async () => {
+  // 1. undefined env
+  const limiterUndef = resolveRateLimiter(undefined)
+  assert.ok(limiterUndef instanceof InMemoryRateLimiter)
+
+  // 2. empty env
+  const limiterEmpty = resolveRateLimiter({})
+  assert.ok(limiterEmpty instanceof InMemoryRateLimiter)
+
+  // 3. malformed RATE_LIMITER without limit() function
+  const limiterMalformed = resolveRateLimiter({ RATE_LIMITER: { notAFunction: true } })
+  assert.ok(limiterMalformed instanceof InMemoryRateLimiter)
+
+  // 4. null RATE_LIMITER
+  const limiterNull = resolveRateLimiter({ RATE_LIMITER: null })
+  assert.ok(limiterNull instanceof InMemoryRateLimiter)
+
+  // Ensure fallback functions correctly
+  const req = new Request('http://localhost/api/test', {
+    headers: { 'cf-connecting-ip': '198.51.100.5' },
+  })
+  const decision = await limiterEmpty.check(req, { route: '/api/test', limit: 2, periodSeconds: 60 })
+  assert.equal(decision.allowed, true)
+  assert.equal(decision.source, 'in-memory')
+})
+
+test('Phase 11.6.2.1: CloudflareNativeRateLimiter executes concurrent requests with strict isolation and zero state leakage', async () => {
+  const recordedCalls: { key: string; timestamp: number }[] = []
+  const mockBinding: RateLimitBinding = {
+    limit: async ({ key }) => {
+      // Simulate asynchronous edge network delay (5-15ms)
+      await new Promise((resolve) => setTimeout(resolve, Math.floor(Math.random() * 10) + 5))
+      recordedCalls.push({ key, timestamp: Date.now() })
+      // Reject client-2 specifically to test mixed outcomes in flight
+      if (key.includes('198.51.100.2')) {
+        return { success: false }
+      }
+      return { success: true }
+    },
+  }
+
+  const limiter = new CloudflareNativeRateLimiter(mockBinding)
+
+  // Launch 5 concurrent requests from different client IPs simultaneously
+  const clientIps = [
+    '198.51.100.1',
+    '198.51.100.2',
+    '198.51.100.3',
+    '198.51.100.4',
+    '198.51.100.5',
+  ]
+
+  const promises = clientIps.map(async (ip) => {
+    const req = new Request('http://localhost/api/qa', {
+      method: 'POST',
+      headers: { 'cf-connecting-ip': ip },
+    })
+    return limiter.check(req, RATE_LIMIT_CONFIGS.qa)
+  })
+
+  const decisions = await Promise.all(promises)
+
+  // Verify that each request received its exact corresponding client key and correct outcome
+  assert.equal(decisions.length, 5)
+
+  // Client 1 (allowed)
+  assert.equal(decisions[0]?.clientKey, 'rate_limit:198.51.100.1')
+  assert.equal(decisions[0]?.allowed, true)
+  assert.equal(decisions[0]?.source, 'native')
+
+  // Client 2 (rejected)
+  assert.equal(decisions[1]?.clientKey, 'rate_limit:198.51.100.2')
+  assert.equal(decisions[1]?.allowed, false)
+  assert.equal(decisions[1]?.retryAfterSeconds, 60)
+  assert.equal(decisions[1]?.source, 'native')
+
+  // Client 3 (allowed)
+  assert.equal(decisions[2]?.clientKey, 'rate_limit:198.51.100.3')
+  assert.equal(decisions[2]?.allowed, true)
+  assert.equal(decisions[2]?.source, 'native')
+
+  // Client 4 (allowed)
+  assert.equal(decisions[3]?.clientKey, 'rate_limit:198.51.100.4')
+  assert.equal(decisions[3]?.allowed, true)
+  assert.equal(decisions[3]?.source, 'native')
+
+  // Client 5 (allowed)
+  assert.equal(decisions[4]?.clientKey, 'rate_limit:198.51.100.5')
+  assert.equal(decisions[4]?.allowed, true)
+  assert.equal(decisions[4]?.source, 'native')
+
+  // Verify all 5 keys were independently dispatched to the binding
+  assert.equal(recordedCalls.length, 5)
+  const recordedKeySet = new Set(recordedCalls.map((c) => c.key))
+  for (const ip of clientIps) {
+    assert.ok(recordedKeySet.has(`rate_limit:${ip}`))
+  }
+})
+
+
