@@ -28,6 +28,10 @@ export interface CloudflareEnv {
   readonly CLOUDFLARE_API_TOKEN?: string
   readonly CLOUDFLARE_D1_DATABASE_ID?: string
   readonly CLOUDFLARE_VECTORIZE_INDEX_NAME?: string
+  readonly BETTER_AUTH_SECRET?: string
+  readonly BETTER_AUTH_URL?: string
+  readonly GOOGLE_CLIENT_ID?: string
+  readonly GOOGLE_CLIENT_SECRET?: string
 }
 
 export interface InfrastructureProviders {
@@ -52,6 +56,10 @@ export async function resolveCloudflareEnv(): Promise<CloudflareEnv> {
     if (process.env.CLOUDFLARE_D1_DATABASE_ID) merged.CLOUDFLARE_D1_DATABASE_ID = process.env.CLOUDFLARE_D1_DATABASE_ID
     const vectorizeIndex = process.env.CLOUDFLARE_VECTORIZE_INDEX_NAME || process.env.CLOUDFLARE_VECTORIZE_INDEX
     if (vectorizeIndex) merged.CLOUDFLARE_VECTORIZE_INDEX_NAME = vectorizeIndex
+    if (process.env.BETTER_AUTH_SECRET) merged.BETTER_AUTH_SECRET = process.env.BETTER_AUTH_SECRET
+    if (process.env.BETTER_AUTH_URL) merged.BETTER_AUTH_URL = process.env.BETTER_AUTH_URL
+    if (process.env.GOOGLE_CLIENT_ID) merged.GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID
+    if (process.env.GOOGLE_CLIENT_SECRET) merged.GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET
   }
 
   // 2. In Cloudflare Workers runtime or OpenNext dev proxy, retrieve native platform context
@@ -70,6 +78,10 @@ export async function resolveCloudflareEnv(): Promise<CloudflareEnv> {
       if (edgeEnv.CLOUDFLARE_D1_DATABASE_ID) merged.CLOUDFLARE_D1_DATABASE_ID = edgeEnv.CLOUDFLARE_D1_DATABASE_ID
       const edgeVectorizeIndex = edgeEnv.CLOUDFLARE_VECTORIZE_INDEX_NAME || edgeEnv.CLOUDFLARE_VECTORIZE_INDEX
       if (edgeVectorizeIndex) merged.CLOUDFLARE_VECTORIZE_INDEX_NAME = edgeVectorizeIndex
+      if (edgeEnv.BETTER_AUTH_SECRET) merged.BETTER_AUTH_SECRET = edgeEnv.BETTER_AUTH_SECRET as string
+      if (edgeEnv.BETTER_AUTH_URL) merged.BETTER_AUTH_URL = edgeEnv.BETTER_AUTH_URL as string
+      if (edgeEnv.GOOGLE_CLIENT_ID) merged.GOOGLE_CLIENT_ID = edgeEnv.GOOGLE_CLIENT_ID as string
+      if (edgeEnv.GOOGLE_CLIENT_SECRET) merged.GOOGLE_CLIENT_SECRET = edgeEnv.GOOGLE_CLIENT_SECRET as string
     }
   } catch {
     // Non-Cloudflare runtime, build-time, or isolated unit-test environment
