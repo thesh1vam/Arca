@@ -23,15 +23,49 @@ export interface SignInScreenProps {
   onSuccessRedirect?: string
 }
 
+function getInitialAuthError(): string | null {
+  if (typeof window === 'undefined') return null
+  const params = new URLSearchParams(window.location.search)
+  const errorParam = params.get('error')
+  if (!errorParam) return null
+  if (errorParam === 'access_denied') {
+    return 'Google sign-in was cancelled. Please try again when ready.'
+  }
+  return 'Google authentication could not be completed. Please try again.'
+}
+
 export function SignInScreen({ onSuccessRedirect = '/?auth=success' }: SignInScreenProps) {
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(getInitialAuthError)
   const [isLoading, setIsLoading] = useState(false)
 
   const handleSignIn = async () => {
     try {
       setIsLoading(true)
       setError(null)
-      await signInWithGoogle(onSuccessRedirect)
+      const res = await signInWithGoogle(onSuccessRedirect)
+
+      // Better Auth client returns { data, error } without throwing on HTTP error status
+      if (res?.error) {
+        const errorMsg =
+          res.error.message ||
+          res.error.statusText ||
+          'Google authentication service unavailable. Please try again.'
+        setError(errorMsg)
+        setIsLoading(false)
+        return
+      }
+
+      // If a valid authorization URL is provided, ensure browser navigation occurs
+      if (res?.data?.url) {
+        if (typeof window !== 'undefined') {
+          window.location.href = res.data.url
+        }
+        return
+      }
+
+      // If neither redirect URL nor explicit error is returned
+      setError('No authorization redirect received from authentication service.')
+      setIsLoading(false)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to redirect to Google sign-in')
       setIsLoading(false)
