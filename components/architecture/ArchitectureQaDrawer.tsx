@@ -59,6 +59,7 @@ export interface ArchitectureQaDrawerProps {
   readonly onSelectComponent?: (componentId: string) => void
   readonly onClose: () => void
   readonly onSwitchToInspector?: () => void
+  readonly onSwitchToRequirements?: () => void
   readonly hasSelectedComponent?: boolean
 }
 
@@ -68,6 +69,7 @@ export function ArchitectureQaDrawer({
   onSelectComponent,
   onClose,
   onSwitchToInspector,
+  onSwitchToRequirements,
   hasSelectedComponent = false,
 }: ArchitectureQaDrawerProps) {
   const { messages, currentQuestion, setCurrentQuestion, addMessage, setQaRequest } =
@@ -306,6 +308,16 @@ export function ArchitectureQaDrawer({
               title="Switch to component inspector"
             >
               INSPECTOR
+            </button>
+          )}
+          {onSwitchToRequirements && (
+            <button
+              type="button"
+              onClick={onSwitchToRequirements}
+              className="px-2 py-0.5 font-label-sm text-[9px] uppercase tracking-wider text-secondary hover:text-on-surface border border-outline-variant hover:border-outline bg-surface transition-colors shrink-0"
+              title="Switch to Requirements & Constraints"
+            >
+              REQ
             </button>
           )}
           <span className="font-label-sm text-[9px] sm:text-[10px] uppercase tracking-wider text-primary font-bold px-1.5 py-0.5 border border-primary/30 bg-primary/10 shrink-0">
