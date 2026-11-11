@@ -68,6 +68,7 @@ export interface ComponentInspectorProps {
   readonly onClose: () => void
   readonly onSelectComponent: (componentId: string) => void
   readonly onSwitchToQa?: () => void
+  readonly onSwitchToRequirements?: () => void
 }
 
 export function ComponentInspector({
@@ -76,6 +77,7 @@ export function ComponentInspector({
   onClose,
   onSelectComponent,
   onSwitchToQa,
+  onSwitchToRequirements,
 }: ComponentInspectorProps) {
   const [focus, setFocus] = useState<ComponentExplanationFocus>('all')
   const [customQuery, setCustomQuery] = useState('')
@@ -231,6 +233,16 @@ export function ComponentInspector({
           <span className="font-label-sm text-[10px] text-outline font-mono truncate">
             {component.id}
           </span>
+          {onSwitchToRequirements && (
+            <button
+              type="button"
+              onClick={onSwitchToRequirements}
+              className="px-1.5 py-0.5 font-label-sm text-[9px] uppercase tracking-wider text-secondary hover:text-on-surface border border-outline-variant hover:border-outline bg-surface transition-colors shrink-0 ml-1"
+              title="Open Requirements & Constraints panel"
+            >
+              REQ
+            </button>
+          )}
           {onSwitchToQa && (
             <button
               type="button"
