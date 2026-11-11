@@ -83,7 +83,8 @@ export function buildArchitecturePrompt(
   if (requirements.assumptions.length > 0) {
     parts.push(`Initial User Assumptions:`)
     for (const assumption of requirements.assumptions) {
-      parts.push(`- ${assumption}`)
+      const desc = typeof assumption === 'string' ? assumption : assumption.description
+      parts.push(`- ${desc}`)
     }
   }
   parts.push(`</user_requirements>`)
