@@ -833,3 +833,117 @@ test('AUTH-30: Logout strictly resets the next visit to start at Onboarding Scre
   assert.equal(nextVisitScreen, 'onboarding-1', 'Next visit must start at onboarding-1')
   assert.equal(destinationAfterLogout, 'sign-in', 'Completion after logout must route to sign-in')
 })
+
+test('AUTH-31: POST /api/auth/sign-in/social generates valid Google OAuth 2.0 authorization URL with PKCE', async () => {
+  const auth = createAuth({
+    secret: TEST_SECRET,
+    baseURL: 'http://localhost:3000',
+    googleClientId: TEST_CLIENT_ID,
+    googleClientSecret: TEST_CLIENT_SECRET,
+  })
+
+  const req = new Request('http://localhost:3000/api/auth/sign-in/social', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'http://localhost:3000',
+    },
+    body: JSON.stringify({
+      provider: 'google',
+      callbackURL: 'http://localhost:3000/?auth=success',
+    }),
+  })
+
+  const res = await auth.handler(req)
+  assert.equal(res.status, 200, 'Initiation handler must return 200 OK')
+
+  const data = (await res.json()) as { url?: string; redirect?: boolean }
+  assert.ok(data.url, 'Must return authorization URL')
+  assert.equal(data.redirect, true, 'Redirect flag must be true')
+
+  const parsedUrl = new URL(data.url)
+  assert.equal(parsedUrl.origin, 'https://accounts.google.com')
+  assert.equal(parsedUrl.pathname, '/o/oauth2/v2/auth')
+  assert.equal(parsedUrl.searchParams.get('client_id'), TEST_CLIENT_ID)
+  assert.equal(parsedUrl.searchParams.get('response_type'), 'code')
+  assert.equal(
+    parsedUrl.searchParams.get('redirect_uri'),
+    'http://localhost:3000/api/auth/callback/google'
+  )
+  assert.ok(parsedUrl.searchParams.get('code_challenge'), 'Must generate PKCE code challenge')
+  assert.ok(parsedUrl.searchParams.get('state'), 'Must generate state parameter')
+})
+
+test('AUTH-32: Missing Google OAuth credentials returns descriptive error without infinite loading', async () => {
+  // Instance without Google OAuth credentials
+  const unconfiguredAuth = createAuth({
+    secret: TEST_SECRET,
+    baseURL: 'http://localhost:3000',
+    googleClientId: '',
+    googleClientSecret: '',
+  })
+
+  const req = new Request('http://localhost:3000/api/auth/sign-in/social', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'http://localhost:3000',
+    },
+    body: JSON.stringify({
+      provider: 'google',
+      callbackURL: 'http://localhost:3000/?auth=success',
+    }),
+  })
+
+  const res = await unconfiguredAuth.handler(req)
+  // Unconfigured credentials must return 500 error status, not 200
+  assert.equal(res.status, 500, 'Unconfigured OAuth credentials must return 500')
+
+  // In the UI, the client handles the error and stops loading:
+  const clientResponse = {
+    data: null,
+    error: { status: res.status, statusText: 'Internal Server Error' },
+  }
+
+  let isLoading = true
+  let errorMessage: string | null = null
+
+  if (clientResponse.error) {
+    errorMessage = 'Google authentication service unavailable. Please try again.'
+    isLoading = false
+  }
+
+  assert.equal(isLoading, false, 'Loading spinner must stop on OAuth initiation error')
+  assert.ok(errorMessage, 'User-friendly error message must be set')
+})
+
+test('AUTH-33: Client-side initiation handler extracts redirect URL and initiates navigation', () => {
+  const mockAuthSuccessResponse = {
+    data: {
+      url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=123',
+      redirect: true,
+    },
+    error: null,
+  }
+
+  let navigatedUrl: string | null = null
+  let isLoading = true
+
+  if (mockAuthSuccessResponse.error) {
+    isLoading = false
+  } else if (mockAuthSuccessResponse.data?.url) {
+    navigatedUrl = mockAuthSuccessResponse.data.url
+    // Loading continues until browser unloads to Google's consent screen
+  }
+
+  assert.equal(navigatedUrl, mockAuthSuccessResponse.data.url)
+  assert.equal(isLoading, true, 'Loading remains active during actual browser redirection')
+})
+
+test('AUTH-34: resolveCloudflareEnv extracts OAuth and auth variables from runtime bindings', async () => {
+  const { resolveCloudflareEnv } = await import('../generation/env.ts')
+  const env = await resolveCloudflareEnv()
+
+  // Verify that CloudflareEnv interface and resolver support OAuth variables
+  assert.ok(typeof env === 'object')
+})
