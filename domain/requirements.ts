@@ -41,6 +41,8 @@ export interface NonFunctionalRequirement {
   readonly category: NonFunctionalCategory
   readonly description: string
   readonly target?: string
+  readonly metric?: string
+  readonly tolerance?: string
 }
 
 export type ConstraintCategory =
@@ -58,6 +60,30 @@ export interface SystemConstraint {
   readonly id: string
   readonly description: string
   readonly category?: ConstraintCategory
+  readonly rationale?: string
+}
+
+/**
+ * Structured architectural assumption capturing unconfirmed design hypotheses,
+ * potential impact, and validation strategy.
+ */
+export interface StructuredAssumption {
+  readonly id?: string
+  readonly category?: string
+  readonly description: string
+  readonly impact?: string
+  readonly validationApproach?: string
+}
+
+export type AssumptionItem = string | StructuredAssumption
+
+/**
+ * Architectural scale parameters describing workload volume and resource requirements.
+ */
+export interface ScaleParameters {
+  readonly dailyActiveUsers?: string | number
+  readonly peakThroughput?: string | number
+  readonly storageGrowth?: string
 }
 
 /**
@@ -70,7 +96,8 @@ export interface Requirements {
   readonly functionalRequirements: readonly FunctionalRequirement[]
   readonly nonFunctionalRequirements: readonly NonFunctionalRequirement[]
   readonly constraints: readonly SystemConstraint[]
-  readonly assumptions: readonly string[]
+  readonly assumptions: readonly AssumptionItem[]
+  readonly scale?: ScaleParameters
   readonly rawInput?: string
   readonly createdAt?: number
 }
