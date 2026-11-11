@@ -10,5 +10,7 @@ export * from './ArchitectureDiagram'
 export * from './ArchitectureWorkspace'
 export * from './ComponentInspector'
 export * from './ArchitectureQaDrawer'
+export * from './RequirementsPanel'
+export * from './requirements-adapter'
 
 

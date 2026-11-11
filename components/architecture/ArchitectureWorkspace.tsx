@@ -13,29 +13,36 @@ import { Footer } from '@/components/shell'
 import {
   useArchitectureState,
   useQaState,
+  useRequirementsState,
   useSelectionState,
   useUiState,
 } from '@/state'
 import { ArchitectureDiagram } from './ArchitectureDiagram'
 import { ArchitectureQaDrawer } from './ArchitectureQaDrawer'
 import { ComponentInspector } from './ComponentInspector'
+import { RequirementsPanel } from './RequirementsPanel'
 
 export function ArchitectureWorkspace() {
   const { architecture, generationRequest } = useArchitectureState()
+  const { requirements: contextRequirements } = useRequirementsState()
   const { selectedComponentId, setSelectedComponentId, clearSelectedComponent } =
     useSelectionState()
   const { messages, clearMessages } = useQaState()
   const { goToHome } = useUiState()
 
   const [isQaOpen, setIsQaOpen] = useState(false)
+  const [isRequirementsOpen, setIsRequirementsOpen] = useState(false)
   const prevArchitectureIdRef = useRef(architecture?.id)
 
-  // Reset Q&A and drawer state if a new architecture replaces the current one
+  const activeRequirements = architecture?.requirements ?? contextRequirements
+
+  // Reset drawers and state if a new architecture replaces the current one
   useEffect(() => {
     if (architecture && architecture.id !== prevArchitectureIdRef.current) {
       prevArchitectureIdRef.current = architecture.id
       clearMessages()
       setIsQaOpen(false)
+      setIsRequirementsOpen(false)
     }
   }, [architecture, clearMessages])
 
@@ -123,17 +130,44 @@ export function ArchitectureWorkspace() {
             </>
           )}
 
+          {/* Architecture Requirements & Constraints Toggle Action */}
+          {architecture && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsRequirementsOpen((prev) => !prev)
+                setIsQaOpen(false)
+              }}
+              className={`px-2 py-0.5 sm:px-2.5 sm:py-1 border text-[9px] sm:text-[10px] tracking-wider uppercase font-label-sm transition-colors shrink-0 flex items-center gap-1 ${
+                isRequirementsOpen
+                  ? 'border-primary bg-primary/10 text-primary font-bold'
+                  : 'border-outline-variant bg-surface-container hover:bg-surface-container-high text-secondary hover:text-on-surface'
+              }`}
+              title="Toggle Requirements & Constraints"
+              aria-label="Toggle Requirements & Constraints"
+              aria-expanded={isRequirementsOpen}
+            >
+              <span className="material-symbols-outlined text-[13px] leading-none">rule</span>
+              <span>REQUIREMENTS</span>
+            </button>
+          )}
+
           {/* Architecture Q&A Toggle Action */}
           {architecture && (
             <button
               type="button"
-              onClick={() => setIsQaOpen((prev) => !prev)}
+              onClick={() => {
+                setIsQaOpen((prev) => !prev)
+                setIsRequirementsOpen(false)
+              }}
               className={`px-2 py-0.5 sm:px-2.5 sm:py-1 border text-[9px] sm:text-[10px] tracking-wider uppercase font-label-sm transition-colors shrink-0 flex items-center gap-1 ${
                 isQaOpen
                   ? 'border-primary bg-primary/10 text-primary font-bold'
                   : 'border-outline-variant bg-surface-container hover:bg-surface-container-high text-secondary hover:text-on-surface'
               }`}
               title="Toggle Architecture Q&A"
+              aria-label="Toggle Architecture Q&A"
+              aria-expanded={isQaOpen}
             >
               <span className="material-symbols-outlined text-[13px] leading-none">forum</span>
               <span>Q&A{messages.length > 0 ? ` (${messages.length})` : ''}</span>
@@ -235,27 +269,55 @@ export function ArchitectureWorkspace() {
               />
             </div>
 
+            {/* Architecture Requirements & Constraints Panel */}
+            {isRequirementsOpen && (
+              <RequirementsPanel
+                requirements={activeRequirements}
+                assumptions={architecture.assumptions}
+                onClose={() => setIsRequirementsOpen(false)}
+                onSwitchToQa={() => {
+                  setIsRequirementsOpen(false)
+                  setIsQaOpen(true)
+                }}
+                onSwitchToInspector={
+                  selectedComponent ? () => setIsRequirementsOpen(false) : undefined
+                }
+                hasSelectedComponent={Boolean(selectedComponent)}
+              />
+            )}
+
             {/* Architecture Q&A Drawer */}
-            {isQaOpen && (
+            {!isRequirementsOpen && isQaOpen && (
               <ArchitectureQaDrawer
                 architecture={architecture}
                 selectedComponentId={selectedComponentId}
                 onSelectComponent={setSelectedComponentId}
                 onClose={() => setIsQaOpen(false)}
                 onSwitchToInspector={() => setIsQaOpen(false)}
+                onSwitchToRequirements={() => {
+                  setIsQaOpen(false)
+                  setIsRequirementsOpen(true)
+                }}
                 hasSelectedComponent={Boolean(selectedComponent)}
               />
             )}
 
-            {/* Selected Component Detail Drawer (When not in Q&A mode) */}
-            {!isQaOpen && selectedComponent && (
+            {/* Selected Component Detail Drawer (When not in Q&A or Requirements mode) */}
+            {!isRequirementsOpen && !isQaOpen && selectedComponent && (
               <ComponentInspector
                 key={selectedComponent.id}
                 component={selectedComponent}
                 architecture={architecture}
                 onClose={clearSelectedComponent}
                 onSelectComponent={setSelectedComponentId}
-                onSwitchToQa={() => setIsQaOpen(true)}
+                onSwitchToQa={() => {
+                  setIsRequirementsOpen(false)
+                  setIsQaOpen(true)
+                }}
+                onSwitchToRequirements={() => {
+                  setIsQaOpen(false)
+                  setIsRequirementsOpen(true)
+                }}
               />
             )}
           </div>
