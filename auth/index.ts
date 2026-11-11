@@ -82,6 +82,13 @@ export function createAuth(options?: CreateAuthOptions) {
     database,
     baseURL,
     secret,
+    trustedOrigins: [
+      baseURL,
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+      'http://localhost:8787',
+      'http://127.0.0.1:8787',
+    ],
     socialProviders: {
       google: {
         clientId: googleClientId,
@@ -132,26 +139,73 @@ export function createAuth(options?: CreateAuthOptions) {
 export type AuthInstance = ReturnType<typeof createAuth>
 
 let cachedAuth: AuthInstance | null = null
+let cachedAuthKey = ''
 
 /**
- * Resolves the active Better Auth instance using runtime Cloudflare D1 environment bindings.
+ * Resolves the active Better Auth instance using runtime Cloudflare D1 environment bindings
+ * and environment configuration.
  */
 export async function getAuth(envOverride?: CloudflareEnv): Promise<AuthInstance> {
+  // In Node.js environments (next dev, tests), if Google OAuth credentials or Better Auth secret
+  // are missing from process.env, load them dynamically from .env.local via Next.js env loader
+  if (
+    typeof process !== 'undefined' &&
+    (!process.env.GOOGLE_CLIENT_ID || !process.env.BETTER_AUTH_SECRET)
+  ) {
+    try {
+      const { loadEnvConfig } = await import('@next/env')
+      loadEnvConfig(process.cwd())
+    } catch {
+      // Non-Next.js or production runtime
+    }
+  }
+
   const env: CloudflareEnv = envOverride ?? (await resolveCloudflareEnv().catch(() => ({} as CloudflareEnv)))
 
+  const baseURL =
+    env.BETTER_AUTH_URL ||
+    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_URL : undefined) ||
+    'http://localhost:3000'
+
+  const secret =
+    env.BETTER_AUTH_SECRET ||
+    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_SECRET : undefined) ||
+    'arca-production-authentication-secret-key-32-chars!'
+
+  const googleClientId =
+    env.GOOGLE_CLIENT_ID ||
+    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : undefined) ||
+    ''
+
+  const googleClientSecret =
+    env.GOOGLE_CLIENT_SECRET ||
+    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : undefined) ||
+    ''
+
   if (env.DB) {
-    // In Workers edge runtime, instantiate auth with live D1 database binding
+    // In Workers edge runtime, instantiate auth with live D1 database binding and environment variables
     return createAuth({
       db: env.DB,
+      baseURL,
+      secret,
+      googleClientId,
+      googleClientSecret,
       disableSchemaValidation: true,
     })
   }
 
-  // Fallback for local testing and non-worker environments
-  if (!cachedAuth) {
+  // Fallback for local testing and non-worker environments:
+  // Re-instantiate if cached instance had empty or different credentials
+  const currentKey = `${baseURL}:${googleClientId}:${Boolean(googleClientSecret)}`
+  if (!cachedAuth || cachedAuthKey !== currentKey) {
     cachedAuth = createAuth({
+      baseURL,
+      secret,
+      googleClientId,
+      googleClientSecret,
       disableSchemaValidation: true,
     })
+    cachedAuthKey = currentKey
   }
   return cachedAuth
 }
