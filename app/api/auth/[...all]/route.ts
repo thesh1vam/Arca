@@ -9,6 +9,8 @@
 
 import { getAuth } from '../../../../auth/index.ts'
 
+export const dynamic = 'force-dynamic'
+
 export async function GET(request: Request): Promise<Response> {
   const auth = await getAuth()
   return auth.handler(request)
