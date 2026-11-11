@@ -7,12 +7,15 @@
 
 import { z } from 'zod'
 import type {
+  AssumptionItem,
   ConstraintCategory,
   FunctionalRequirement,
   NonFunctionalCategory,
   NonFunctionalRequirement,
   RequirementPriority,
   Requirements,
+  ScaleParameters,
+  StructuredAssumption,
   SystemConstraint,
 } from '../domain/index.ts'
 
@@ -67,6 +70,8 @@ export const nonFunctionalRequirementSchema: z.ZodType<NonFunctionalRequirement>
     .min(1, 'Non-functional requirement description cannot be empty')
     .max(DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS, `Non-functional requirement description cannot exceed ${DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS} characters`),
   target: z.string().max(500).optional(),
+  metric: z.string().max(200).optional(),
+  tolerance: z.string().max(200).optional(),
 })
 
 /**
@@ -91,6 +96,40 @@ export const systemConstraintSchema: z.ZodType<SystemConstraint> = z.object({
     .min(1, 'System constraint description cannot be empty')
     .max(DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS, `System constraint description cannot exceed ${DOMAIN_LIMITS.MAX_REQUIREMENT_DESCRIPTION_CHARS} characters`),
   category: constraintCategorySchema.optional(),
+  rationale: z.string().max(500).optional(),
+})
+
+/**
+ * Validation schema for structured architectural assumptions.
+ */
+export const structuredAssumptionSchema: z.ZodType<StructuredAssumption> = z.object({
+  id: z.string().max(100).optional(),
+  category: z.string().max(100).optional(),
+  description: z
+    .string()
+    .min(1, 'Assumption description cannot be empty')
+    .max(DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS, `Assumption cannot exceed ${DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS} characters`),
+  impact: z.string().max(500).optional(),
+  validationApproach: z.string().max(500).optional(),
+})
+
+/**
+ * Validation schema for an assumption item (either plain string or structured object).
+ */
+export const assumptionItemSchema: z.ZodType<AssumptionItem> = z.union([
+  z
+    .string()
+    .max(DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS, `Assumption cannot exceed ${DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS} characters`),
+  structuredAssumptionSchema,
+])
+
+/**
+ * Validation schema for architectural scale parameters.
+ */
+export const scaleParametersSchema: z.ZodType<ScaleParameters> = z.object({
+  dailyActiveUsers: z.union([z.string(), z.number()]).optional(),
+  peakThroughput: z.union([z.string(), z.number()]).optional(),
+  storageGrowth: z.string().optional(),
 })
 
 /**
@@ -116,12 +155,9 @@ export const requirementsSchema: z.ZodType<Requirements> = z.object({
     .array(systemConstraintSchema)
     .max(DOMAIN_LIMITS.MAX_CONSTRAINTS_COUNT, `Constraints cannot exceed ${DOMAIN_LIMITS.MAX_CONSTRAINTS_COUNT}`),
   assumptions: z
-    .array(
-      z
-        .string()
-        .max(DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS, `Assumption cannot exceed ${DOMAIN_LIMITS.MAX_ASSUMPTION_CHARS} characters`)
-    )
+    .array(assumptionItemSchema)
     .max(DOMAIN_LIMITS.MAX_ASSUMPTIONS_COUNT, `Assumptions cannot exceed ${DOMAIN_LIMITS.MAX_ASSUMPTIONS_COUNT}`),
+  scale: scaleParametersSchema.optional(),
   rawInput: z.string().optional(),
   createdAt: z.number().optional(),
 })
