@@ -10,6 +10,7 @@ import {
   createPendingRequest,
   createSuccessRequest,
   useArchitectureState,
+  useRequirementsState,
   useSelectionState,
   useUiState,
 } from '@/state'
@@ -42,6 +43,7 @@ export function ArcaHome() {
   const latestRequestIdRef = useRef<number>(0)
   const { goToWorkspace } = useUiState()
   const { setArchitecture, clearArchitecture, setGenerationRequest } = useArchitectureState()
+  const { setRequirements, clearRequirements } = useRequirementsState()
   const { clearSelectedComponent } = useSelectionState()
 
   const handlePopulate = (text: string) => {
@@ -55,8 +57,9 @@ export function ArcaHome() {
     latestRequestIdRef.current = reqStartedAt
     setIsSynthesizing(true)
 
-    // Clear any prior architecture and selection so failed generations never present stale models
+    // Clear any prior architecture, requirements, and selection so failed generations never present stale models
     clearArchitecture()
+    clearRequirements()
     clearSelectedComponent()
     setGenerationRequest(createPendingRequest())
     goToWorkspace()
@@ -97,9 +100,13 @@ export function ArcaHome() {
         const validation = architectureSchema.safeParse(data.data.architecture)
         if (validation.success) {
           setArchitecture(validation.data)
+          if (validation.data.requirements) {
+            setRequirements(validation.data.requirements)
+          }
           setGenerationRequest(createSuccessRequest(reqStartedAt))
         } else {
           clearArchitecture()
+          clearRequirements()
           setGenerationRequest(
             createErrorRequest(
               'Generated architecture failed schema validation.',
@@ -109,6 +116,7 @@ export function ArcaHome() {
         }
       } else {
         clearArchitecture()
+        clearRequirements()
         const errorMsg =
           !data.success && data.error?.message
             ? data.error.message
@@ -120,6 +128,7 @@ export function ArcaHome() {
         return
       }
       clearArchitecture()
+      clearRequirements()
       setGenerationRequest(
         createErrorRequest(
           getSafeErrorMessage(err, 'Network error during architecture generation.'),
