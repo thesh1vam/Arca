@@ -23,11 +23,11 @@ test('runIngestionPipeline processes approved seed documents end-to-end in dry-r
   })
 
   assert.equal(summary.dryRun, true)
-  assert.equal(summary.totalSourcesEvaluated, 13)
-  assert.equal(summary.eligibleSources, 13)
-  // 4 approved seeds provided
-  assert.equal(summary.documentsParsed, 4)
-  assert.ok(summary.chunksCreated >= 4)
+  assert.equal(summary.totalSourcesEvaluated, 15)
+  assert.equal(summary.eligibleSources, 15)
+  // 10 approved seeds provided
+  assert.equal(summary.documentsParsed, 10)
+  assert.ok(summary.chunksCreated >= 10)
   // In dry run, live executed operations are 0, and simulated/planned match chunksCreated
   assert.equal(summary.liveEmbeddingsGenerated, 0)
   assert.equal(summary.simulatedEmbeddingsGenerated, summary.chunksCreated)
@@ -38,7 +38,7 @@ test('runIngestionPipeline processes approved seed documents end-to-end in dry-r
   assert.equal(summary.errors.length, 0)
 
   // Verify storage provider accumulated the records
-  assert.equal(storageProvider.savedDocuments.length, 4)
+  assert.equal(storageProvider.savedDocuments.length, 10)
   assert.equal(storageProvider.savedChunks.length, summary.chunksCreated)
   assert.equal(storageProvider.savedVectorRecords.length, summary.chunksCreated)
 })
