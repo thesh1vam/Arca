@@ -13,7 +13,47 @@
 import { parseSourceDocument } from '../ingestion/parser.ts'
 import { chunkDocument } from '../ingestion/chunker.ts'
 import { ARCA_APPROVED_SEEDS } from '../ingestion/seeds.ts'
-import type { IngestionChunk } from '../ingestion/types.ts'
+import type { IngestionChunk, RawSourceInput } from '../ingestion/types.ts'
+
+/**
+ * Internal generator building bounded chunks from raw seed inputs deterministically.
+ */
+function generateChunksForSeeds(seeds: readonly RawSourceInput[]): IngestionChunk[] {
+  const chunks: IngestionChunk[] = []
+  for (const seed of seeds) {
+    const doc = parseSourceDocument(seed)
+    const docChunks = chunkDocument(doc)
+    chunks.push(...docChunks)
+  }
+  return chunks
+}
+
+/**
+ * Baseline source IDs grounding the 16-chunk evaluation dataset fixture.
+ */
+export const BASELINE_CORPUS_SOURCE_IDS = new Set<string>([
+  'src-amazon-dynamo-2007',
+  'src-raft-consensus-2014',
+  'src-apache-kafka-design-docs',
+  'src-ddia-kleppmann-2017',
+])
+
+/**
+ * Builds the verified 16 chunks from the baseline ARCA_APPROVED_SEEDS.
+ * Strictly restricted to the 4 baseline sources in BASELINE_CORPUS_SOURCE_IDS.
+ */
+export function getVerifiedCorpusChunks(): readonly IngestionChunk[] {
+  const baselineSeeds = ARCA_APPROVED_SEEDS.filter((s) => BASELINE_CORPUS_SOURCE_IDS.has(s.sourceId))
+  return generateChunksForSeeds(baselineSeeds)
+}
+
+/**
+ * Builds all 40 chunks from all 10 ARCA_APPROVED_SEEDS (baseline + expanded).
+ * Opt-in helper for expanded evaluation and corpus testing across all approved sources.
+ */
+export function getExpandedCorpusChunks(): readonly IngestionChunk[] {
+  return generateChunksForSeeds(ARCA_APPROVED_SEEDS)
+}
 import type { EmbeddingProvider } from '../ingestion/embeddings.ts'
 import { MockChunkHydrationProvider } from '../retrieval/hydration.ts'
 import { MockVectorSearchProvider } from '../retrieval/vector-search.ts'
@@ -127,18 +167,6 @@ export class DeterministicCorpusEmbeddingProvider implements EmbeddingProvider {
   }
 }
 
-/**
- * Builds the verified 16 chunks from ARCA_APPROVED_SEEDS.
- */
-export function getVerifiedCorpusChunks(): readonly IngestionChunk[] {
-  const chunks: IngestionChunk[] = []
-  for (const seed of ARCA_APPROVED_SEEDS) {
-    const doc = parseSourceDocument(seed)
-    const docChunks = chunkDocument(doc)
-    chunks.push(...docChunks)
-  }
-  return chunks
-}
 
 /**
  * Creates an in-memory SemanticRetriever seeded with the 16 verified corpus chunks
