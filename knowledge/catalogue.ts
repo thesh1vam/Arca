@@ -317,16 +317,16 @@ export const ARCA_KNOWLEDGE_CATALOGUE: readonly KnowledgeSource[] = [
     status: 'proposed',
     licensingTier: 'public-documentation',
     attribution: {
-      citationText: 'Redis Documentation: "Client-side caching in Redis", Redis Ltd, 2024.',
+      citationText: 'Redis Documentation: "Client-side caching in Redis", "Redis Cluster Specification", and "Key eviction", Redis Ltd, 2024.',
       copyrightHolder: 'Redis Ltd',
       allowExcerptQuotation: true,
     },
     summary:
-      'Official guide on distributed caching topology, invalidation messages, tracking modes, and eviction algorithms under memory pressure.',
+      'Official documentation on distributed caching patterns, RESP3/RESP2 client-side caching invalidation, Cluster hash slot partitioning (16,384 slots), and sampled LRU/LFU memory eviction algorithms.',
     keyArchitecturalPrinciples: [
-      'Two-tier caching utilizing local process memory synchronized via Redis invalidation streams',
-      'Probabilistic early expiration to eliminate cache stampedes on hot keys',
-      'Cluster slot hashing (16,384 slots) distributing keys across masters',
+      'Two-tier caching utilizing local process memory synchronized via Redis RESP3 push or RESP2 pub/sub invalidation tracking',
+      'Probabilistic early expiration and distributed mutex locking to eliminate cache stampedes on hot keys',
+      'Cluster slot hashing (16,384 slots) distributing keys across masters with sampled memory eviction',
     ],
   },
 
@@ -406,6 +406,63 @@ export const ARCA_KNOWLEDGE_CATALOGUE: readonly KnowledgeSource[] = [
       'Partitioning by bucketed time window and channel ID to enforce bounded partition sizes',
       'Avoiding read-before-write updates by designing append-only immutable message storage',
       'In-memory read caches absorbing rapid successive message queries in active channels',
+    ],
+  },
+
+  // ==========================================================================
+  // SECURITY & IDENTITY
+  // ==========================================================================
+  {
+    id: 'src-oauth2-oidc-security-architecture',
+    title: 'OAuth 2.0, OpenID Connect & Modern Application Security Architecture',
+    canonicalUrl: 'https://datatracker.ietf.org/doc/html/rfc6749',
+    publisher: 'IETF / OpenID Foundation',
+    sourceType: 'documentation',
+    publicationYear: 2024,
+    topics: ['auth-oauth-tokens', 'rbac-secrets-encryption', 'api-gateway-patterns'],
+    relevantTechnologies: ['OAuth 2.0', 'OpenID Connect', 'JWT', 'mTLS', 'HashiCorp Vault'],
+    status: 'proposed',
+    licensingTier: 'public-documentation',
+    attribution: {
+      citationText: 'IETF & OpenID Foundation: RFC 6749 (OAuth 2.0), RFC 7636 (PKCE), RFC 7519 (JWT), RFC 7515 (JWS), RFC 7516 (JWE), RFC 7517 (JWK), RFC 7662 (Introspection), RFC 8705 (mTLS), RFC 8725 (JWT BCP), RFC 9449 (DPoP), RFC 9700 (OAuth 2.0 Security BCP), OpenID Connect Core 1.0, 2012-2024.',
+      copyrightHolder: 'IETF Trust / OpenID Foundation',
+      allowExcerptQuotation: true,
+    },
+    summary:
+      'Authoritative standards governing OAuth 2.0 authorization delegation, OpenID Connect Core 1.0 authentication, RFC 7519/7515/7516/7517/8725 cryptographic token security, RFC 7636 PKCE, RFC 9700 refresh-token protection (rotation and RFC 8705/9449 sender-constraining), and replay detection.',
+    keyArchitecturalPrinciples: [
+      'Separation of identity authentication (OIDC ID tokens) from authorization delegation (OAuth 2.0 access tokens)',
+      'Stateless asymmetric token verification via public JWKS endpoints with short lifespans and RFC 9700 refresh token rotation',
+      'Least privilege access control enforcing fine-grained scopes, role-based boundaries, and mutual TLS (mTLS) service identities',
+    ],
+  },
+
+  // ==========================================================================
+  // OBSERVABILITY & OPERATIONS
+  // ==========================================================================
+  {
+    id: 'src-opentelemetry-observability-architecture',
+    title: 'OpenTelemetry Architecture & Observability Specifications',
+    canonicalUrl: 'https://opentelemetry.io/docs/specs/otel/overview/',
+    publisher: 'Cloud Native Computing Foundation (CNCF)',
+    sourceType: 'documentation',
+    publicationYear: 2024,
+    topics: ['distributed-tracing-context', 'metrics-slos-observability', 'api-gateway-patterns'],
+    relevantTechnologies: ['OpenTelemetry', 'W3C Trace Context', 'Prometheus', 'Jaeger'],
+    status: 'proposed',
+    licensingTier: 'permissive-license',
+    attribution: {
+      citationText: 'Cloud Native Computing Foundation (CNCF): "OpenTelemetry Specification", 2024; supplemented with Site Reliability Engineering (SRE) operational concepts (Beyer et al., Google SRE, 2016).',
+      copyrightHolder: 'Cloud Native Computing Foundation (CNCF)',
+      licenseNotice: 'Apache License 2.0',
+      allowExcerptQuotation: true,
+    },
+    summary:
+      'CNCF standard unifying distributed tracing, W3C Trace Context propagation, metrics, and structured logs, supplemented by Google SRE principles for Service Level Indicators (SLIs), Service Level Objectives (SLOs), and Error Budgets.',
+    keyArchitecturalPrinciples: [
+      'W3C traceparent context injection and extraction preserving causality across asynchronous distributed services',
+      'Unified correlation linking distributed trace IDs directly to structured machine-readable log events and latency histograms',
+      'Decoupled telemetry ingestion pipelines utilizing out-of-process OpenTelemetry Collectors with head/tail sampling strategies',
     ],
   },
 ]
