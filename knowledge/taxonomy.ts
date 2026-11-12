@@ -242,6 +242,53 @@ export const ARCA_TAXONOMY_TOPICS: readonly TaxonomyTopic[] = [
     relevantProtocols: ['https'],
     relevantRiskCategories: ['latency', 'bottleneck'],
   },
+
+  // ==========================================================================
+  // 8. SECURITY & IDENTITY
+  // ==========================================================================
+  {
+    id: 'auth-oauth-tokens',
+    domain: 'security-identity',
+    name: 'OAuth 2.0, OpenID Connect & Token Architectures',
+    description:
+      'Identity verification, delegated authorization, PKCE flows, asymmetric JWT signature validation, and refresh token rotation mechanics.',
+    relevantComponentTypes: ['gateway', 'service', 'client'],
+    relevantProtocols: ['https'],
+    relevantRiskCategories: ['security', 'single-point-of-failure'],
+  },
+  {
+    id: 'rbac-secrets-encryption',
+    domain: 'security-identity',
+    name: 'Role-Based Access Control & Service Security',
+    description:
+      'Least privilege authorization enforcement, centralized secrets management, mutual TLS (mTLS) transport security, and machine identities.',
+    relevantComponentTypes: ['service', 'gateway', 'database'],
+    relevantProtocols: ['https', 'tcp'],
+    relevantRiskCategories: ['security', 'data-loss'],
+  },
+
+  // ==========================================================================
+  // 9. OBSERVABILITY & OPERATIONS
+  // ==========================================================================
+  {
+    id: 'distributed-tracing-context',
+    domain: 'observability-operations',
+    name: 'Distributed Tracing & Context Propagation',
+    description:
+      'End-to-end request tracing using W3C Trace Context headers, span hierarchy causality, trace context injection/extraction, and sampling strategies.',
+    relevantComponentTypes: ['gateway', 'service', 'worker'],
+    relevantProtocols: ['https', 'grpc'],
+    relevantRiskCategories: ['latency', 'failure-mode'],
+  },
+  {
+    id: 'metrics-slos-observability',
+    domain: 'observability-operations',
+    name: 'Metrics, Structured Logs, SLIs & Error Budgets',
+    description:
+      'Unified telemetry schemas, correlation IDs linking logs to traces, latency percentile histograms, SLI/SLO measurement, and error budgets.',
+    relevantComponentTypes: ['service', 'worker', 'gateway'],
+    relevantRiskCategories: ['failure-mode', 'bottleneck'],
+  },
 ]
 
 /**
