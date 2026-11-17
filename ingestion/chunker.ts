@@ -20,9 +20,22 @@ export interface ChunkerOptions {
   readonly minChunkChars?: number
 }
 
-const DEFAULT_MAX_CHARS = 1600
-const DEFAULT_OVERLAP_CHARS = 160
-const DEFAULT_MIN_CHARS = 100
+export const CHARS_PER_TOKEN = 4 as const
+export const CANONICAL_TARGET_CHUNK_TOKENS = 400 as const
+export const CANONICAL_CHUNK_OVERLAP_TOKENS = 40 as const
+export const CANONICAL_MAX_CHARS = (CANONICAL_TARGET_CHUNK_TOKENS * CHARS_PER_TOKEN) as 1600
+export const CANONICAL_OVERLAP_CHARS = (CANONICAL_CHUNK_OVERLAP_TOKENS * CHARS_PER_TOKEN) as 160
+export const CANONICAL_MIN_CHARS = 100 as const
+
+export const CANONICAL_CHUNK_OPTIONS: Required<ChunkerOptions> = {
+  maxCharsPerChunk: CANONICAL_MAX_CHARS,
+  overlapChars: CANONICAL_OVERLAP_CHARS,
+  minChunkChars: CANONICAL_MIN_CHARS,
+} as const
+
+const DEFAULT_MAX_CHARS = CANONICAL_MAX_CHARS
+const DEFAULT_OVERLAP_CHARS = CANONICAL_OVERLAP_CHARS
+const DEFAULT_MIN_CHARS = CANONICAL_MIN_CHARS
 
 /**
  * Creates clean, slug-friendly string for deterministic IDs.
