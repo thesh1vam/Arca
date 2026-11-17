@@ -114,6 +114,26 @@ export interface StorageSaveResult {
   readonly d1Planned: number
   readonly vectorizePlanned: number
   readonly staleChunksPruned: number
+  /** Last mutation ID confirmed or enqueued during chunk persistence */
+  readonly lastMutationId?: string
+  /** All Vectorize mutation IDs confirmed as processed during this operation */
+  readonly confirmedMutationIds?: readonly string[]
+}
+
+/**
+ * Detailed report of cross-store chunk reconciliation between Cloudflare D1 and Vectorize.
+ */
+export interface ChunkReconciliationReport {
+  /** Chunks confirmed to exist in both D1 and Vectorize with matching content hash and metadata */
+  readonly fullyConsistentChunkIds: ReadonlySet<string>
+  /** Chunks missing in one or both stores, or whose content changed, requiring new embedding generation */
+  readonly chunksNeedingEmbedding: readonly IngestionChunk[]
+  /** Chunks whose embeddings exist in Vectorize and can be reused to repair D1 or Vectorize metadata without re-embedding */
+  readonly chunksWithExistingVectors: readonly {
+    readonly chunk: IngestionChunk
+    readonly vector: readonly number[]
+    readonly action: 'repair_vector' | 'repair_d1' | 'repair_metadata'
+  }[]
 }
 
 /**
@@ -142,6 +162,10 @@ export interface IngestionRunSummary {
   readonly vectorizeRecordsPlanned: number
   /** Stale chunks/vectors pruned on document re-ingestion */
   readonly staleChunksPruned: number
+  /** Last confirmed or enqueued mutation ID */
+  readonly lastMutationId?: string
+  /** All Vectorize mutation IDs verified during execution */
+  readonly confirmedMutationIds?: readonly string[]
   readonly errors: readonly {
     readonly sourceId: string
     readonly stage: string
