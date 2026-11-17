@@ -48,11 +48,22 @@ test('resilience: D1 chunk write failure slices rollback deletion to respect par
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
 
+      if (url.includes('/info')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            result: { processedUpToMutation: 'mut-resilience' },
+          }),
+        } as unknown as Response
+      }
+
       if (url.includes('/vectorize/v2/indexes/test-index/upsert')) {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ success: true }),
+          json: async () => ({ success: true, result: { count: 1, mutationId: 'mut-resilience' } }),
         } as unknown as Response
       }
 
@@ -60,7 +71,7 @@ test('resilience: D1 chunk write failure slices rollback deletion to respect par
         return {
           ok: true,
           status: 200,
-          json: async () => ({ success: true }),
+          json: async () => ({ success: true, result: { mutationId: 'mut-resilience' } }),
         } as unknown as Response
       }
 
