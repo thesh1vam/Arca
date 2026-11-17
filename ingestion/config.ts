@@ -44,14 +44,19 @@ export interface IngestionConfig {
   readonly dryRun: boolean
 }
 
+import {
+  CANONICAL_CHUNK_OVERLAP_TOKENS,
+  CANONICAL_TARGET_CHUNK_TOKENS,
+} from './chunker.ts'
+
 /**
  * Canonical verified constants
  */
 export const DEFAULT_EMBEDDING_MODEL = '@cf/baai/bge-base-en-v1.5' as const
 export const DEFAULT_EMBEDDING_DIMENSIONS = 768 as const
 export const DEFAULT_MAX_INPUT_TOKENS = 512 as const
-export const DEFAULT_TARGET_CHUNK_TOKENS = 384 as const
-export const DEFAULT_CHUNK_OVERLAP_TOKENS = 40 as const
+export const DEFAULT_TARGET_CHUNK_TOKENS = CANONICAL_TARGET_CHUNK_TOKENS
+export const DEFAULT_CHUNK_OVERLAP_TOKENS = CANONICAL_CHUNK_OVERLAP_TOKENS
 export const DEFAULT_EMBEDDING_BATCH_SIZE = 5 as const
 export const DEFAULT_THROTTLE_DELAY_MS = 250 as const
 export const DEFAULT_MAX_RETRIES = 3 as const
