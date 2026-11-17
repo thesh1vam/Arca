@@ -11,7 +11,7 @@
  */
 
 import { parseSourceDocument } from '../ingestion/parser.ts'
-import { chunkDocument } from '../ingestion/chunker.ts'
+import { chunkDocument, CANONICAL_CHUNK_OPTIONS } from '../ingestion/chunker.ts'
 import { ARCA_APPROVED_SEEDS } from '../ingestion/seeds.ts'
 import type { IngestionChunk, RawSourceInput } from '../ingestion/types.ts'
 
@@ -22,7 +22,7 @@ function generateChunksForSeeds(seeds: readonly RawSourceInput[]): IngestionChun
   const chunks: IngestionChunk[] = []
   for (const seed of seeds) {
     const doc = parseSourceDocument(seed)
-    const docChunks = chunkDocument(doc)
+    const docChunks = chunkDocument(doc, CANONICAL_CHUNK_OPTIONS)
     chunks.push(...docChunks)
   }
   return chunks
