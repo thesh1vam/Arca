@@ -31,6 +31,7 @@ import {
   CloudflareStorageProvider,
   DryRunStorageProvider,
 } from './storage.ts'
+import type { IngestionRunSummary } from './types.ts'
 
 export async function runCli(args: readonly string[]): Promise<number> {
   const isLive = args.includes('--live')
@@ -105,13 +106,19 @@ export async function runCli(args: readonly string[]): Promise<number> {
 
   console.log('Starting ingestion pipeline execution...')
 
-  const summary = await runIngestionPipeline({
-    config,
-    embeddingProvider,
-    storageProvider,
-    targetSourceIds: targetSourceId ? [targetSourceId] : undefined,
-    forceReindex: isForce,
-  })
+  let summary: IngestionRunSummary
+  try {
+    summary = await runIngestionPipeline({
+      config,
+      embeddingProvider,
+      storageProvider,
+      targetSourceIds: targetSourceId ? [targetSourceId] : undefined,
+      forceReindex: isForce,
+    })
+  } catch (fatalErr) {
+    console.error(`\nFatal Ingestion Failure: ${fatalErr instanceof Error ? fatalErr.message : String(fatalErr)}`)
+    return 1
+  }
 
   console.log('\n================================================================')
   console.log('INGESTION EXECUTION SUMMARY')
