@@ -17,6 +17,10 @@ import { chunkDocument } from './chunker.ts'
 import type { IngestionConfig } from './config.ts'
 import { checkSourceEligibility } from './eligibility.ts'
 import type { EmbeddingProvider } from './embeddings.ts'
+import {
+  IngestionLeaseManager,
+  MemoryIngestionLeaseProvider,
+} from './lease.ts'
 import { logEmbeddingTelemetry } from '../observability/telemetry.ts'
 import { parseSourceDocument } from './parser.ts'
 import { ARCA_APPROVED_SEEDS } from './seeds.ts'
@@ -35,6 +39,7 @@ export interface PipelineExecutionOptions {
   readonly sourceInputs?: readonly RawSourceInput[]
   readonly targetSourceIds?: readonly string[]
   readonly forceReindex?: boolean
+  readonly leaseManager?: IngestionLeaseManager
 }
 
 /**
@@ -71,9 +76,39 @@ export async function runIngestionPipeline(
   let vectorizeRecordsStored = 0
   let vectorizeRecordsPlanned = 0
   let staleChunksPruned = 0
+  let lastMutationId: string | undefined
+  const confirmedMutationIds: string[] = []
   const errors: Array<{ sourceId: string; stage: string; message: string }> = []
 
-  for (const sourceId of candidateSourceIds) {
+  let activeLeaseManager = options.leaseManager
+  if (!activeLeaseManager) {
+    if (
+      !config.dryRun &&
+      'createLeaseProvider' in storageProvider &&
+      typeof storageProvider.createLeaseProvider === 'function'
+    ) {
+      activeLeaseManager = new IngestionLeaseManager({
+        provider: (storageProvider as { createLeaseProvider: () => unknown }).createLeaseProvider() as unknown as import('./lease.ts').IngestionLeaseProvider,
+      })
+    } else if (config.dryRun) {
+      activeLeaseManager = new IngestionLeaseManager({
+        provider: new MemoryIngestionLeaseProvider(),
+      })
+    }
+  }
+
+  if (activeLeaseManager) {
+    await activeLeaseManager.start()
+    if (
+      'setLeaseManager' in storageProvider &&
+      typeof storageProvider.setLeaseManager === 'function'
+    ) {
+      storageProvider.setLeaseManager(activeLeaseManager)
+    }
+  }
+
+  try {
+    for (const sourceId of candidateSourceIds) {
     const rawInput = inputsBySourceId.get(sourceId)
     const isLocalSeedProvided = Boolean(rawInput)
 
@@ -110,10 +145,11 @@ export async function runIngestionPipeline(
         continue
       }
 
-      // Stage 3: Structure-Aware Chunking
+      // Stage 3: Structure-Aware Chunking (Canonical Bounds)
       const documentChunks = chunkDocument(parsedDoc, {
         maxCharsPerChunk: config.targetChunkTokens * 4,
         overlapChars: config.chunkOverlapTokens * 4,
+        minChunkChars: 100,
       })
       chunksCreated += documentChunks.length
 
@@ -121,21 +157,22 @@ export async function runIngestionPipeline(
         continue
       }
 
-      // Stage 4: Deduplication Check against Storage
+      // Stage 4: Cross-Store Reconciliation (D1 + Vectorize)
       let chunksToEmbed: IngestionChunk[] = documentChunks
+      let chunksToUpsertExisting: Array<{ chunk: IngestionChunk; vector: readonly number[] }> = []
 
       if (!options.forceReindex) {
-        const chunkHashes = documentChunks.map((c) => c.contentHash)
-        const existingHashes = await storageProvider.checkChunkHashes(chunkHashes)
-
-        if (existingHashes.size > 0) {
-          chunksToEmbed = documentChunks.filter((c) => !existingHashes.has(c.contentHash))
-          chunksDeduplicated += existingHashes.size
-        }
+        const reconciliation = await storageProvider.reconcileChunks(documentChunks)
+        chunksDeduplicated += reconciliation.fullyConsistentChunkIds.size
+        chunksToEmbed = [...reconciliation.chunksNeedingEmbedding]
+        chunksToUpsertExisting = reconciliation.chunksWithExistingVectors.map((r) => ({
+          chunk: r.chunk,
+          vector: r.vector,
+        }))
       }
 
       // Stage 5: Bounded Embedding Generation
-      let vectors: readonly (readonly number[])[] = []
+      let newlyGeneratedVectors: readonly (readonly number[])[] = []
       if (chunksToEmbed.length > 0) {
         const textPayloads = chunksToEmbed.map((c) => c.content)
         const totalCharCount = textPayloads.reduce((sum, text) => sum + text.length, 0)
@@ -147,13 +184,23 @@ export async function runIngestionPipeline(
           itemCount: textPayloads.length,
           modelId: embeddingProvider.modelId,
         })
-        vectors = await embeddingProvider.generateEmbeddings(textPayloads)
+        newlyGeneratedVectors = await embeddingProvider.generateEmbeddings(textPayloads)
         if (config.dryRun) {
-          simulatedEmbeddingsGenerated += vectors.length
+          simulatedEmbeddingsGenerated += newlyGeneratedVectors.length
         } else {
-          liveEmbeddingsGenerated += vectors.length
+          liveEmbeddingsGenerated += newlyGeneratedVectors.length
         }
       }
+
+      // Combine newly embedded chunks with chunks whose existing vectors are reused to repair D1 or Vectorize metadata
+      const chunksToWrite = [
+        ...chunksToEmbed,
+        ...chunksToUpsertExisting.map((c) => c.chunk),
+      ]
+      const vectorsToWrite = [
+        ...newlyGeneratedVectors,
+        ...chunksToUpsertExisting.map((c) => c.vector),
+      ]
 
       // Stage 6: Persistence to D1 & Vectorize
       const docMetadata: DocumentMetadata = {
@@ -174,11 +221,11 @@ export async function runIngestionPipeline(
 
       const allDocumentChunkIds = documentChunks.map((c) => c.chunkId)
 
-      if (chunksToEmbed.length > 0 && vectors.length > 0) {
+      if (chunksToWrite.length > 0 && vectorsToWrite.length > 0) {
         const saveResult = await storageProvider.saveChunks(
           parsedDoc.documentId,
-          chunksToEmbed,
-          vectors,
+          chunksToWrite,
+          vectorsToWrite,
           allDocumentChunkIds
         )
         d1RecordsWritten += saveResult.d1Saved
@@ -186,6 +233,12 @@ export async function runIngestionPipeline(
         vectorizeRecordsStored += saveResult.vectorizeSaved
         vectorizeRecordsPlanned += saveResult.vectorizePlanned
         staleChunksPruned += saveResult.staleChunksPruned
+        if (saveResult.lastMutationId) {
+          lastMutationId = saveResult.lastMutationId
+        }
+        if (saveResult.confirmedMutationIds) {
+          confirmedMutationIds.push(...saveResult.confirmedMutationIds)
+        }
       } else {
         // All chunks deduplicated; prune any stale chunks and ensure document is marked completed
         const saveResult = await storageProvider.saveChunks(
@@ -195,6 +248,12 @@ export async function runIngestionPipeline(
           allDocumentChunkIds
         )
         staleChunksPruned += saveResult.staleChunksPruned
+        if (saveResult.lastMutationId) {
+          lastMutationId = saveResult.lastMutationId
+        }
+        if (saveResult.confirmedMutationIds) {
+          confirmedMutationIds.push(...saveResult.confirmedMutationIds)
+        }
       }
     } catch (err) {
       errors.push({
@@ -202,6 +261,15 @@ export async function runIngestionPipeline(
         stage: 'persistence',
         message: err instanceof Error ? err.message : String(err),
       })
+    }
+  }
+  } finally {
+    if (activeLeaseManager) {
+      try {
+        await activeLeaseManager.stop()
+      } catch (stopErr) {
+        console.error('Warning: Error stopping ingestion lease manager:', stopErr)
+      }
     }
   }
 
@@ -222,6 +290,8 @@ export async function runIngestionPipeline(
     vectorizeRecordsStored,
     vectorizeRecordsPlanned,
     staleChunksPruned,
+    lastMutationId,
+    confirmedMutationIds: confirmedMutationIds.length > 0 ? confirmedMutationIds : undefined,
     errors,
     dryRun: config.dryRun,
     durationMs,
