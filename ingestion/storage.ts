@@ -15,11 +15,22 @@
  */
 
 import type { DocumentMetadata } from '../knowledge/types.ts'
-import type { IngestionChunk, StorageSaveResult, VectorizeRecord } from './types.ts'
+import {
+  D1IngestionLeaseProvider,
+  type IngestionLeaseManager,
+  type IngestionLeaseProvider,
+} from './lease.ts'
+import type {
+  ChunkReconciliationReport,
+  IngestionChunk,
+  StorageSaveResult,
+  VectorizeRecord,
+} from './types.ts'
 
 export interface KnowledgeStorageProvider {
   checkDocumentHash(documentId: string): Promise<string | null>
   checkChunkHashes(hashes: readonly string[]): Promise<ReadonlySet<string>>
+  reconcileChunks(chunks: readonly IngestionChunk[]): Promise<ChunkReconciliationReport>
   saveDocument(
     doc: DocumentMetadata,
     status?: 'pending' | 'completed' | 'failed'
@@ -37,22 +48,50 @@ export interface KnowledgeStorageProvider {
 /**
  * Live Cloudflare Storage Provider (D1 REST API + Vectorize REST API).
  */
+export interface CloudflareStorageProviderOptions {
+  readonly accountId: string
+  readonly apiToken: string
+  readonly d1DatabaseId: string
+  readonly vectorizeIndexName: string
+  readonly mutationPollIntervalMs?: number
+  readonly mutationMaxWaitMs?: number
+  readonly leaseManager?: IngestionLeaseManager
+}
+
 export class CloudflareStorageProvider implements KnowledgeStorageProvider {
   private readonly accountId: string
   private readonly apiToken: string
   private readonly d1DatabaseId: string
   private readonly vectorizeIndexName: string
+  private readonly mutationPollIntervalMs: number
+  private readonly mutationMaxWaitMs: number
+  private leaseManager?: IngestionLeaseManager
 
-  constructor(options: {
-    readonly accountId: string
-    readonly apiToken: string
-    readonly d1DatabaseId: string
-    readonly vectorizeIndexName: string
-  }) {
+  constructor(options: CloudflareStorageProviderOptions) {
     this.accountId = options.accountId
     this.apiToken = options.apiToken
     this.d1DatabaseId = options.d1DatabaseId
     this.vectorizeIndexName = options.vectorizeIndexName
+    this.mutationPollIntervalMs = options.mutationPollIntervalMs ?? 500
+    this.mutationMaxWaitMs = options.mutationMaxWaitMs ?? 30_000
+    this.leaseManager = options.leaseManager
+  }
+
+  setLeaseManager(leaseManager: IngestionLeaseManager): void {
+    this.leaseManager = leaseManager
+  }
+
+  createLeaseProvider(lockId = 'arca_ingestion_primary'): IngestionLeaseProvider {
+    return new D1IngestionLeaseProvider({
+      lockId,
+      executeD1Query: (sql, params) => this.executeD1Query(sql, params),
+    })
+  }
+
+  private assertLeaseOwnership(): void {
+    if (this.leaseManager) {
+      this.leaseManager.assertValid()
+    }
   }
 
   async checkDocumentHash(documentId: string): Promise<string | null> {
@@ -79,10 +118,130 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     return found
   }
 
+  async reconcileChunks(chunks: readonly IngestionChunk[]): Promise<ChunkReconciliationReport> {
+    if (chunks.length === 0) {
+      return {
+        fullyConsistentChunkIds: new Set(),
+        chunksNeedingEmbedding: [],
+        chunksWithExistingVectors: [],
+      }
+    }
+
+    const chunkIds = chunks.map((c) => c.chunkId)
+
+    // 1. Fetch existing D1 chunk records in bounded slices of 50
+    interface D1ReconciliationRow {
+      readonly chunk_id: string
+      readonly content_hash: string
+      readonly section_title: string | null
+      readonly topics_json: string | null
+      readonly char_count: number
+    }
+    const d1RowMap = new Map<string, D1ReconciliationRow>()
+
+    for (let i = 0; i < chunkIds.length; i += 50) {
+      const slice = chunkIds.slice(i, i + 50)
+      const placeholders = slice.map(() => '?').join(', ')
+      const sql = `SELECT chunk_id, content_hash, section_title, topics_json, char_count FROM chunks WHERE chunk_id IN (${placeholders});`
+      const rows = await this.executeD1Query<D1ReconciliationRow>(sql, slice)
+      for (const r of rows) {
+        d1RowMap.set(r.chunk_id, r)
+      }
+    }
+
+    // 2. Fetch existing Vectorize vector records in bounded slices of 100
+    const vectorRecordMap = new Map<string, VectorizeRecord>()
+    const vectorRecords = await this.getVectorizeRecordsByIds(chunkIds)
+    for (const vr of vectorRecords) {
+      vectorRecordMap.set(vr.id, vr)
+    }
+
+    // 3. Reconcile each chunk against both stores
+    const fullyConsistentChunkIds = new Set<string>()
+    const chunksNeedingEmbedding: IngestionChunk[] = []
+    const chunksWithExistingVectors: Array<{
+      chunk: IngestionChunk
+      vector: readonly number[]
+      action: 'repair_vector' | 'repair_d1' | 'repair_metadata'
+    }> = []
+
+    for (const chunk of chunks) {
+      const d1Row = d1RowMap.get(chunk.chunkId)
+      const vectorRecord = vectorRecordMap.get(chunk.chunkId)
+
+      const hasValidVector = Boolean(
+        vectorRecord &&
+        Array.isArray(vectorRecord.values) &&
+        vectorRecord.values.length === 768
+      )
+
+      const d1ContentMatches = Boolean(
+        d1Row && d1Row.content_hash === chunk.contentHash
+      )
+
+      let d1MetadataMatches = false
+      if (d1Row && d1ContentMatches) {
+        const d1SectionTitle = d1Row.section_title ?? null
+        const expectedSectionTitle = chunk.sectionTitle ?? null
+        let d1Topics: string[] = []
+        try {
+          d1Topics = d1Row.topics_json ? JSON.parse(d1Row.topics_json) : []
+        } catch {
+          d1Topics = []
+        }
+        const topicsMatch =
+          d1Topics.length === chunk.topics.length &&
+          chunk.topics.every((t, idx) => d1Topics[idx] === t)
+
+        d1MetadataMatches =
+          d1SectionTitle === expectedSectionTitle &&
+          d1Row.char_count === chunk.charCount &&
+          topicsMatch
+      }
+
+      let vectorMetadataMatches = false
+      if (hasValidVector && vectorRecord?.metadata) {
+        const meta = vectorRecord.metadata
+        const expectedTopicsStr = chunk.topics.join(',')
+        vectorMetadataMatches =
+          meta.sourceId === chunk.sourceId &&
+          meta.documentId === chunk.documentId &&
+          (meta.sectionTitle ?? '') === (chunk.sectionTitle ?? '') &&
+          meta.topics === expectedTopicsStr &&
+          Number(meta.charCount) === chunk.charCount
+      }
+
+      if (d1ContentMatches && d1MetadataMatches && hasValidVector && vectorMetadataMatches) {
+        // Both stores are completely consistent
+        fullyConsistentChunkIds.add(chunk.chunkId)
+      } else if (hasValidVector) {
+        // Vectorize already has the 768-dim vector! We can reuse it to repair D1 or Vectorize metadata without re-embedding
+        const action: 'repair_d1' | 'repair_metadata' = !d1ContentMatches || !d1MetadataMatches
+          ? 'repair_d1'
+          : 'repair_metadata'
+        chunksWithExistingVectors.push({
+          chunk,
+          vector: vectorRecord!.values,
+          action,
+        })
+      } else {
+        // Vectorize is missing the vector (or values invalid). Must generate fresh embedding!
+        chunksNeedingEmbedding.push(chunk)
+      }
+    }
+
+    return {
+      fullyConsistentChunkIds,
+      chunksNeedingEmbedding,
+      chunksWithExistingVectors,
+    }
+  }
+
   async saveDocument(
     doc: DocumentMetadata,
     status: 'pending' | 'completed' | 'failed' = 'pending'
   ): Promise<void> {
+    this.assertLeaseOwnership()
     const sql = `
       INSERT INTO documents (
         document_id, source_id, title, canonical_url, publisher,
@@ -126,11 +285,13 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
   }
 
   async markDocumentCompleted(documentId: string, chunkCount: number): Promise<void> {
+    this.assertLeaseOwnership()
     const sql = `UPDATE documents SET ingestion_status = 'completed', chunk_count = ? WHERE document_id = ?;`
     await this.executeD1Query(sql, [chunkCount, documentId])
   }
 
   async markDocumentFailed(documentId: string): Promise<void> {
+    this.assertLeaseOwnership()
     const sql = `UPDATE documents SET ingestion_status = 'failed' WHERE document_id = ?;`
     await this.executeD1Query(sql, [documentId])
   }
@@ -141,6 +302,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     vectors: readonly (readonly number[])[],
     allDocumentChunkIds?: readonly string[]
   ): Promise<StorageSaveResult> {
+    this.assertLeaseOwnership()
     if (chunks.length !== vectors.length) {
       throw new Error(
         `Chunk count (${chunks.length}) does not match vector count (${vectors.length}).`
@@ -173,6 +335,45 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       .map((c) => c.chunkId)
       .filter((id) => existingChunkIds.has(id))
 
+    // Snapshot full D1 rows for pre-existing IDs so we can restore D1 state if an error occurs
+    interface D1FullChunkRow {
+      readonly chunk_id: string
+      readonly document_id: string
+      readonly source_id: string
+      readonly source_title: string
+      readonly section_title: string | null
+      readonly section_hierarchy_json: string | null
+      readonly page_number: number | null
+      readonly topics_json: string | null
+      readonly content: string
+      readonly content_hash: string
+      readonly token_count: number | null
+      readonly char_count: number
+      readonly embedding_model: string
+      readonly vector_dimensions: number
+      readonly ingested_at: number
+    }
+    const previousD1ChunkMap = new Map<string, D1FullChunkRow>()
+    if (preExistingChunkIds.length > 0) {
+      for (let i = 0; i < preExistingChunkIds.length; i += 50) {
+        const slice = preExistingChunkIds.slice(i, i + 50)
+        const placeholders = slice.map(() => '?').join(', ')
+        try {
+          const rows = await this.executeD1Query<D1FullChunkRow>(
+            `SELECT chunk_id, document_id, source_id, source_title, section_title, section_hierarchy_json, page_number, topics_json, content, content_hash, token_count, char_count, embedding_model, vector_dimensions, ingested_at FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
+            [...slice, documentId]
+          )
+          for (const r of rows) {
+            previousD1ChunkMap.set(r.chunk_id, r)
+          }
+        } catch (snapErr) {
+          throw new Error(
+            `Cannot proceed with chunk persistence: failed to snapshot pre-existing D1 chunk rows for rollback safety: ${snapErr instanceof Error ? snapErr.message : String(snapErr)}`
+          )
+        }
+      }
+    }
+
     // Snapshot existing vectors for pre-existing IDs so we can restore if an error occurs
     const previousVectors: VectorizeRecord[] = []
     if (preExistingChunkIds.length > 0) {
@@ -180,7 +381,9 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         const fetched = await this.getVectorizeRecordsByIds(preExistingChunkIds)
         previousVectors.push(...fetched)
       } catch (getErr) {
-        console.warn('Could not snapshot existing vectors for recovery:', getErr)
+        throw new Error(
+          `Cannot proceed with chunk persistence: failed to snapshot pre-existing vectors for rollback safety: ${getErr instanceof Error ? getErr.message : String(getErr)}`
+        )
       }
     }
 
@@ -202,9 +405,20 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       }
     })
 
+    let lastMutationId: string | undefined
+    this.assertLeaseOwnership()
+    const confirmedMutationIds: string[] = []
+
     if (vectorizeRecords.length > 0) {
       try {
-        await this.upsertVectorizeRecords(vectorizeRecords)
+        this.assertLeaseOwnership()
+        const upsertRes = await this.upsertVectorizeRecords(vectorizeRecords)
+        if (!upsertRes.mutationId) {
+          throw new Error('Vectorize upsert succeeded without returning a mutationId')
+        }
+        lastMutationId = upsertRes.mutationId
+        await this.waitForMutation(upsertRes.mutationId)
+        confirmedMutationIds.push(upsertRes.mutationId)
       } catch (vecErr) {
         if (!wasPreviouslyCompleted) {
           try {
@@ -238,6 +452,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
     const now = Date.now()
     try {
+      this.assertLeaseOwnership()
       for (const chunk of chunks) {
         const params = [
           chunk.chunkId,
@@ -259,16 +474,35 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         await this.executeD1Query(d1Sql, params)
       }
     } catch (d1Err) {
+      // If lease ownership was lost, fail closed immediately without running compensation
+      try {
+        this.assertLeaseOwnership()
+      } catch (leaseErr) {
+        throw new Error(
+          `D1 chunk persistence failed (${d1Err instanceof Error ? d1Err.message : String(d1Err)}); compensation aborted because ingestion lease was lost: ${leaseErr instanceof Error ? leaseErr.message : String(leaseErr)}`
+        )
+      }
+
+      const compensationErrors: string[] = []
+
       // SAFE COMPENSATION:
       // 1. Roll back newly created vector IDs that did not exist before this run
       if (newlyCreatedChunkIds.length > 0) {
         try {
-          await this.deleteVectorizeRecords(newlyCreatedChunkIds)
+          this.assertLeaseOwnership()
+          const deleteRes = await this.deleteVectorizeRecords(newlyCreatedChunkIds)
+          for (const mutId of deleteRes.mutationIds) {
+            await this.waitForMutation(mutId)
+            confirmedMutationIds.push(mutId)
+          }
         } catch (compensationErr) {
-          console.error('Vectorize compensating rollback failed:', compensationErr)
+          const msg = `Vectorize rollback of new vectors failed: ${compensationErr instanceof Error ? compensationErr.message : String(compensationErr)}`
+          console.error(msg)
+          compensationErrors.push(msg)
         }
 
         try {
+          this.assertLeaseOwnership()
           // Batch deletion in slices of 50 to respect SQLite bound parameter limits
           for (let i = 0; i < newlyCreatedChunkIds.length; i += 50) {
             const slice = newlyCreatedChunkIds.slice(i, i + 50)
@@ -279,30 +513,82 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
             )
           }
         } catch (d1CleanupErr) {
-          console.error('D1 cleanup for failed chunk insert failed:', d1CleanupErr)
+          const msg = `D1 cleanup for failed chunk insert failed: ${d1CleanupErr instanceof Error ? d1CleanupErr.message : String(d1CleanupErr)}`
+          console.error(msg)
+          compensationErrors.push(msg)
         }
       }
 
-      // 2. Restore overwritten pre-existing vectors to their exact previous embeddings!
+      // 2. Restore overwritten pre-existing D1 chunk rows from snapshot
+      if (previousD1ChunkMap.size > 0) {
+        try {
+          for (const [, oldRow] of previousD1ChunkMap) {
+            const params = [
+              oldRow.chunk_id,
+              oldRow.document_id,
+              oldRow.source_id,
+              oldRow.source_title,
+              oldRow.section_title,
+              oldRow.section_hierarchy_json,
+              oldRow.page_number,
+              oldRow.topics_json,
+              oldRow.content,
+              oldRow.content_hash,
+              oldRow.token_count,
+              oldRow.char_count,
+              oldRow.embedding_model,
+              oldRow.vector_dimensions,
+              oldRow.ingested_at,
+            ]
+            await this.executeD1Query(d1Sql, params)
+          }
+        } catch (restoreD1Err) {
+          const msg = `D1 restoration of overwritten chunk rows failed: ${restoreD1Err instanceof Error ? restoreD1Err.message : String(restoreD1Err)}`
+          console.error(msg)
+          compensationErrors.push(msg)
+        }
+      }
+
+      // 3. Restore overwritten pre-existing vectors to their exact previous embeddings!
       if (previousVectors.length > 0) {
         try {
-          await this.upsertVectorizeRecords(previousVectors)
+          this.assertLeaseOwnership()
+          const restoreRes = await this.upsertVectorizeRecords(previousVectors)
+          if (!restoreRes.mutationId) {
+            throw new Error('Vectorize restoration upsert did not return a mutationId')
+          }
+          await this.waitForMutation(restoreRes.mutationId)
+          confirmedMutationIds.push(restoreRes.mutationId)
         } catch (restoreErr) {
-          console.error('Vectorize restoration of overwritten vectors failed:', restoreErr)
+          const msg = `Vectorize restoration of overwritten vectors failed: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`
+          console.error(msg)
+          compensationErrors.push(msg)
         }
       }
 
-      // 3. Document status handling: preserve previous completed status if already completed
-      if (wasPreviouslyCompleted) {
-        await this.markDocumentCompleted(documentId, previousChunkCount)
-      } else {
-        await this.markDocumentFailed(documentId)
+      // 4. Document status handling: preserve previous completed status if already completed
+      try {
+        this.assertLeaseOwnership()
+        if (wasPreviouslyCompleted) {
+          await this.markDocumentCompleted(documentId, previousChunkCount)
+        } else {
+          await this.markDocumentFailed(documentId)
+        }
+      } catch (statusErr) {
+        const msg = `Document status recovery failed: ${statusErr instanceof Error ? statusErr.message : String(statusErr)}`
+        console.error(msg)
+        compensationErrors.push(msg)
+      }
+
+      const baseError = d1Err instanceof Error ? d1Err.message : String(d1Err)
+      if (compensationErrors.length > 0) {
+        throw new Error(
+          `D1 chunk persistence failed (${baseError}); compensation encountered errors: ${compensationErrors.join('; ')}`
+        )
       }
 
       throw new Error(
-        `D1 chunk persistence failed; compensated by rolling back only newly created records: ${
-          d1Err instanceof Error ? d1Err.message : String(d1Err)
-        }`
+        `D1 chunk persistence failed; compensated by rolling back newly created records and restoring pre-existing state: ${baseError}`
       )
     }
 
@@ -317,7 +603,12 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
     if (staleIds.length > 0) {
       try {
-        await this.deleteVectorizeRecords(staleIds)
+        this.assertLeaseOwnership()
+        const deleteRes = await this.deleteVectorizeRecords(staleIds)
+        for (const mutId of deleteRes.mutationIds) {
+          await this.waitForMutation(mutId)
+          confirmedMutationIds.push(mutId)
+        }
         for (let i = 0; i < staleIds.length; i += 50) {
           const slice = staleIds.slice(i, i + 50)
           const placeholders = slice.map(() => '?').join(', ')
@@ -328,11 +619,14 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         }
         staleChunksPruned = staleIds.length
       } catch (pruneErr) {
-        console.warn('Post-commit stale chunk pruning encountered notice:', pruneErr)
+        const pruneMsg = `Post-commit stale chunk pruning failed: ${pruneErr instanceof Error ? pruneErr.message : String(pruneErr)}`
+        console.error(pruneMsg)
+        throw new Error(pruneMsg)
       }
     }
 
     // Step 4: Mark document completed with final valid chunk count
+    this.assertLeaseOwnership()
     const finalChunkCount = validChunkIds.size
     await this.markDocumentCompleted(documentId, finalChunkCount)
 
@@ -342,6 +636,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       d1Planned: chunks.length,
       vectorizePlanned: vectorizeRecords.length,
       staleChunksPruned,
+      lastMutationId,
+      confirmedMutationIds: confirmedMutationIds.length > 0 ? confirmedMutationIds : undefined,
     }
   }
 
@@ -351,47 +647,237 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
   ): Promise<readonly T[]> {
     const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/d1/database/${this.d1DatabaseId}/query`
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ sql, params }),
-      signal: AbortSignal.timeout(15_000),
-    })
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ sql, params }),
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new Error('D1 query request timed out after 15000ms (outcome ambiguous).')
+      }
+      throw new Error(`D1 query network error: ${err instanceof Error ? err.message : String(err)}`)
+    }
 
     if (!response.ok) {
       const errorText = await response.text()
       throw new Error(`D1 query failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`)
     }
 
-    const data = (await response.json()) as {
+    let data: {
+      readonly success?: boolean
+      readonly errors?: readonly { readonly message?: string; readonly code?: number }[]
       readonly result?: readonly { readonly results?: readonly T[] }[]
+    }
+    try {
+      data = (await response.json()) as typeof data
+    } catch (jsonErr) {
+      throw new Error(
+        `D1 query returned malformed JSON: ${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}`
+      )
+    }
+
+    if (data.success === false || (data.errors && data.errors.length > 0)) {
+      const errDetails = data.errors?.map((e) => e.message ?? 'Unknown error').join(', ') ?? 'Unknown failure'
+      throw new Error(`D1 query returned application error: ${errDetails}`)
     }
 
     return data.result?.[0]?.results ?? []
   }
 
-  private async upsertVectorizeRecords(records: readonly VectorizeRecord[]): Promise<void> {
-    const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/upsert`
-    const ndjsonBody = records.map((r) => JSON.stringify(r)).join('\n') + '\n'
+  /**
+   * Fetches operational info and synchronization state for the Vectorize index.
+   * Tracks processedUpToMutation and processedUpToDatetime.
+   */
+  async getVectorizeIndexInfo(): Promise<{
+    readonly name?: string
+    readonly dimensions?: number
+    readonly metric?: string
+    readonly vectorCount?: number
+    readonly processedUpToMutation?: string
+    readonly processedUpToDatetime?: string
+  }> {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/info`
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiToken}`,
-        'Content-Type': 'application/x-ndjson',
-      },
-      body: ndjsonBody,
-      signal: AbortSignal.timeout(15_000),
-    })
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new Error('Vectorize index info request timed out after 15000ms.')
+      }
+      throw new Error(`Vectorize index info network error: ${err instanceof Error ? err.message : String(err)}`)
+    }
 
     if (!response.ok) {
       const errorText = await response.text()
       throw new Error(
-        `Vectorize upsert failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+        `Vectorize index info failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
       )
+    }
+
+    let data: {
+      readonly success?: boolean
+      readonly errors?: readonly { readonly message?: string; readonly code?: number }[]
+      readonly result?: {
+        readonly name?: string
+        readonly dimensions?: number
+        readonly metric?: string
+        readonly vectorCount?: number
+        readonly processedUpToMutation?: string
+        readonly processedUpToDatetime?: string
+      }
+    }
+    try {
+      data = (await response.json()) as typeof data
+    } catch (jsonErr) {
+      throw new Error(
+        `Vectorize index info returned malformed JSON: ${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}`
+      )
+    }
+
+    if (data.success === false || (data.errors && data.errors.length > 0)) {
+      const errDetails = data.errors?.map((e) => e.message ?? 'Unknown error').join(', ') ?? 'Unknown failure'
+      throw new Error(`Vectorize index info returned application error: ${errDetails}`)
+    }
+
+    if (!data.result || typeof data.result !== 'object') {
+      throw new Error('Vectorize index info returned invalid envelope: missing or non-object result')
+    }
+
+    return data.result
+  }
+
+  /**
+   * Bounded polling loop verifying that an asynchronous Vectorize mutation has completed.
+   *
+   * Exact Completion Guarantee:
+   * - In accordance with Phase 4.2.4 & 4.2.5, completion is confirmed EXCLUSIVELY when
+   *   processedUpToMutation strictly equals mutationId.
+   * - Timestamp heuristics (processedUpToDatetime > submittedAt) are strictly prohibited
+   *   because they can falsely confirm incomplete or pending mutations under concurrent
+   *   writes or local-server clock drift.
+   * - Fails closed if mutationId is missing, empty, or malformed.
+   * - Fails closed with an explicit error containing target ID and last observed watermark
+   *   if the deadline is exceeded.
+   */
+  async waitForMutation(
+    mutationId: string,
+    options?: {
+      readonly maxWaitMs?: number
+      readonly pollIntervalMs?: number
+      /** @deprecated Timestamps are no longer used for completion verification. Retained for diagnostics only. */
+      readonly submittedAt?: number
+    }
+  ): Promise<void> {
+    if (!mutationId || typeof mutationId !== 'string' || mutationId.trim().length === 0) {
+      throw new Error(
+        `Vectorize mutation ID is missing, empty, or malformed: '${String(mutationId)}'`
+      )
+    }
+
+    const maxWaitMs = options?.maxWaitMs ?? this.mutationMaxWaitMs
+    const pollIntervalMs = options?.pollIntervalMs ?? this.mutationPollIntervalMs
+    const deadline = Date.now() + maxWaitMs
+
+    let lastProcessedMutation: string | undefined
+    let lastProcessedDatetime: string | undefined
+
+    while (Date.now() <= deadline) {
+      const info = await this.getVectorizeIndexInfo()
+      lastProcessedMutation = info.processedUpToMutation
+      lastProcessedDatetime = info.processedUpToDatetime
+
+      if (info.processedUpToMutation === mutationId) {
+        return
+      }
+
+      if (Date.now() + pollIntervalMs > deadline) {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+    }
+
+    throw new Error(
+      `Vectorize mutation '${mutationId}' completion deadline exceeded (${maxWaitMs}ms). Last observed watermark: mutation='${lastProcessedMutation ?? 'none'}', datetime='${lastProcessedDatetime ?? 'none'}'`
+    )
+  }
+
+  private async upsertVectorizeRecords(
+    records: readonly VectorizeRecord[]
+  ): Promise<{ readonly mutationId?: string; readonly count?: number }> {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/upsert`
+    const ndjsonBody = records.map((r) => JSON.stringify(r)).join('\n') + '\n'
+
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiToken}`,
+          'Content-Type': 'application/x-ndjson',
+        },
+        body: ndjsonBody,
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new Error('Vectorize upsert request timed out after 15000ms (outcome ambiguous).')
+      }
+      throw new Error(
+        `Vectorize network error during upsert: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text()
+      throw new Error(
+        `Vectorize upsert failed: rejected (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+      )
+    }
+
+    let data: {
+      readonly success?: boolean
+      readonly errors?: readonly { readonly message?: string; readonly code?: number }[]
+      readonly messages?: readonly string[]
+      readonly result?: {
+        readonly count?: number
+        readonly mutationId?: string
+      }
+    }
+    try {
+      data = (await response.json()) as typeof data
+    } catch (jsonErr) {
+      throw new Error(
+        `Vectorize upsert returned malformed JSON: ${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}`
+      )
+    }
+
+    if (data.success === false || (data.errors && data.errors.length > 0)) {
+      const errDetails = data.errors?.map((e) => e.message ?? 'Unknown error').join(', ') ?? 'Unknown failure'
+      throw new Error(`Vectorize upsert returned application-level error (HTTP 200): ${errDetails}`)
+    }
+
+    if (!data.result?.mutationId || typeof data.result.mutationId !== 'string' || data.result.mutationId.trim().length === 0) {
+      throw new Error('Vectorize upsert did not return a valid mutationId in result envelope')
+    }
+
+    return {
+      mutationId: data.result.mutationId,
+      count: data.result?.count,
     }
   }
 
@@ -399,53 +885,158 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     ids: readonly string[]
   ): Promise<readonly VectorizeRecord[]> {
     if (ids.length === 0) return []
-    const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/get_by_ids`
+    const results: VectorizeRecord[] = []
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ ids }),
-      signal: AbortSignal.timeout(15_000),
-    })
-
-    if (!response.ok) {
-      return []
-    }
-
-    const data = (await response.json()) as {
-      readonly result?: readonly VectorizeRecord[]
-    }
-    return data.result ?? []
-  }
-
-  private async deleteVectorizeRecords(ids: readonly string[]): Promise<void> {
-    if (ids.length === 0) return
-
-    // Chunk in batches of 100 to respect Vectorize API request bounds
+    // Fetch in empirical batches of 100 to respect URL and request payload bounds
     for (let i = 0; i < ids.length; i += 100) {
       const slice = ids.slice(i, i + 100)
-      const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/delete_by_ids`
+      const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/get_by_ids`
 
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ ids: slice }),
-        signal: AbortSignal.timeout(15_000),
-      })
+      let response: Response
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ids: slice }),
+          signal: AbortSignal.timeout(15_000),
+        })
+      } catch (err) {
+        if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+          throw new Error('Vectorize get_by_ids request timed out after 15000ms (outcome ambiguous).')
+        }
+        throw new Error(
+          `Vectorize get_by_ids network error: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
 
       if (!response.ok) {
         const errorText = await response.text()
         throw new Error(
-          `Vectorize delete_by_ids failed (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+          `Vectorize get_by_ids failed: rejected (HTTP ${response.status}): ${errorText.slice(0, 200)}`
         )
       }
+
+      let data: {
+        readonly success?: boolean
+        readonly errors?: readonly { readonly message?: string; readonly code?: number }[]
+        readonly result?: readonly unknown[]
+      }
+      try {
+        data = (await response.json()) as typeof data
+      } catch (jsonErr) {
+        throw new Error(
+          `Vectorize get_by_ids returned malformed JSON: ${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}`
+        )
+      }
+
+      if (data.success === false || (data.errors && data.errors.length > 0)) {
+        const errDetails = data.errors?.map((e) => e.message ?? 'Unknown error').join(', ') ?? 'Unknown failure'
+        throw new Error(`Vectorize get_by_ids returned application error: ${errDetails}`)
+      }
+
+      if (!Array.isArray(data.result)) {
+        throw new Error('Vectorize get_by_ids returned invalid envelope: missing or non-array result')
+      }
+
+      for (const raw of data.result) {
+        if (!raw || typeof raw !== 'object') {
+          throw new Error('Vectorize get_by_ids returned invalid record: expected object')
+        }
+        const rec = raw as {
+          readonly id?: unknown
+          readonly values?: unknown
+          readonly metadata?: unknown
+        }
+        if (typeof rec.id !== 'string' || !rec.id) {
+          throw new Error('Vectorize get_by_ids returned record missing valid id string')
+        }
+        if (!Array.isArray(rec.values) || rec.values.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+          throw new Error(`Vectorize get_by_ids returned record '${rec.id}' with invalid or non-numeric values`)
+        }
+        const metadata =
+          rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)
+            ? (rec.metadata as Record<string, unknown>)
+            : undefined
+
+        results.push({
+          id: rec.id,
+          values: rec.values as readonly number[],
+          metadata: metadata as VectorizeRecord['metadata'],
+        })
+      }
     }
+
+    return results
+  }
+
+  private async deleteVectorizeRecords(
+    ids: readonly string[]
+  ): Promise<{ readonly mutationIds: readonly string[] }> {
+    if (ids.length === 0) return { mutationIds: [] }
+    const mutationIds: string[] = []
+
+    // Chunk in empirical batches of 100 to respect Vectorize API request bounds
+    for (let i = 0; i < ids.length; i += 100) {
+      const slice = ids.slice(i, i + 100)
+      const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/delete_by_ids`
+
+      let response: Response
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ids: slice }),
+          signal: AbortSignal.timeout(15_000),
+        })
+      } catch (err) {
+        if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+          throw new Error('Vectorize delete_by_ids request timed out after 15000ms (outcome ambiguous).')
+        }
+        throw new Error(
+          `Vectorize delete_by_ids network error: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(
+          `Vectorize delete_by_ids rejected (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+        )
+      }
+
+      let data: {
+        readonly success?: boolean
+        readonly errors?: readonly { readonly message?: string; readonly code?: number }[]
+        readonly result?: {
+          readonly mutationId?: string
+        }
+      }
+      try {
+        data = (await response.json()) as typeof data
+      } catch (jsonErr) {
+        throw new Error(
+          `Vectorize delete_by_ids returned malformed JSON: ${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}`
+        )
+      }
+
+      if (data.success === false || (data.errors && data.errors.length > 0)) {
+        const errDetails = data.errors?.map((e) => e.message ?? 'Unknown error').join(', ') ?? 'Unknown failure'
+        throw new Error(`Vectorize delete_by_ids returned application error: ${errDetails}`)
+      }
+
+      if (!data.result?.mutationId || typeof data.result.mutationId !== 'string' || data.result.mutationId.trim().length === 0) {
+        throw new Error('Vectorize delete_by_ids did not return a valid mutationId in result envelope')
+      }
+      mutationIds.push(data.result.mutationId)
+    }
+
+    return { mutationIds }
   }
 }
 
@@ -460,6 +1051,17 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
   readonly savedChunks: IngestionChunk[] = []
   readonly savedVectorRecords: VectorizeRecord[] = []
   readonly documentStatuses = new Map<string, 'pending' | 'completed' | 'failed'>()
+  private leaseManager?: IngestionLeaseManager
+
+  setLeaseManager(leaseManager: IngestionLeaseManager): void {
+    this.leaseManager = leaseManager
+  }
+
+  private assertLeaseOwnership(): void {
+    if (this.leaseManager) {
+      this.leaseManager.assertValid()
+    }
+  }
 
   async checkDocumentHash(documentId: string): Promise<string | null> {
     return this.storedDocumentHashes.get(documentId) ?? null
@@ -473,6 +1075,79 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       }
     }
     return found
+  }
+
+  async reconcileChunks(chunks: readonly IngestionChunk[]): Promise<ChunkReconciliationReport> {
+    if (chunks.length === 0) {
+      return {
+        fullyConsistentChunkIds: new Set(),
+        chunksNeedingEmbedding: [],
+        chunksWithExistingVectors: [],
+      }
+    }
+
+    const d1ChunkMap = new Map(this.savedChunks.map((c) => [c.chunkId, c]))
+    const vectorMap = new Map(this.savedVectorRecords.map((v) => [v.id, v]))
+
+    const fullyConsistentChunkIds = new Set<string>()
+    const chunksNeedingEmbedding: IngestionChunk[] = []
+    const chunksWithExistingVectors: Array<{
+      chunk: IngestionChunk
+      vector: readonly number[]
+      action: 'repair_vector' | 'repair_d1' | 'repair_metadata'
+    }> = []
+
+    for (const chunk of chunks) {
+      const d1Chunk = d1ChunkMap.get(chunk.chunkId)
+      const vectorRecord = vectorMap.get(chunk.chunkId)
+
+      const hasValidVector = Boolean(
+        vectorRecord &&
+        Array.isArray(vectorRecord.values) &&
+        vectorRecord.values.length === 768
+      )
+      const d1ContentMatches = Boolean(
+        d1Chunk && d1Chunk.contentHash === chunk.contentHash
+      )
+
+      let d1MetadataMatches = false
+      if (d1Chunk && d1ContentMatches) {
+        d1MetadataMatches =
+          (d1Chunk.sectionTitle ?? null) === (chunk.sectionTitle ?? null) &&
+          d1Chunk.charCount === chunk.charCount &&
+          d1Chunk.topics.length === chunk.topics.length &&
+          chunk.topics.every((t, i) => d1Chunk.topics[i] === t)
+      }
+
+      let vectorMetadataMatches = false
+      if (hasValidVector && vectorRecord?.metadata) {
+        const meta = vectorRecord.metadata
+        vectorMetadataMatches =
+          meta.sourceId === chunk.sourceId &&
+          meta.documentId === chunk.documentId &&
+          (meta.sectionTitle ?? '') === (chunk.sectionTitle ?? '') &&
+          meta.topics === chunk.topics.join(',') &&
+          Number(meta.charCount) === chunk.charCount
+      }
+
+      if (d1ContentMatches && d1MetadataMatches && hasValidVector && vectorMetadataMatches) {
+        fullyConsistentChunkIds.add(chunk.chunkId)
+      } else if (hasValidVector) {
+        chunksWithExistingVectors.push({
+          chunk,
+          vector: vectorRecord!.values,
+          action: !d1ContentMatches || !d1MetadataMatches ? 'repair_d1' : 'repair_metadata',
+        })
+      } else {
+        chunksNeedingEmbedding.push(chunk)
+      }
+    }
+
+    return {
+      fullyConsistentChunkIds,
+      chunksNeedingEmbedding,
+      chunksWithExistingVectors,
+    }
   }
 
   async saveDocument(
@@ -579,6 +1254,8 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       d1Planned: chunks.length,
       vectorizePlanned: chunks.length,
       staleChunksPruned,
+      lastMutationId: 'dry-run-mutation-id',
+      confirmedMutationIds: ['dry-run-mutation-id'],
     }
   }
 }
