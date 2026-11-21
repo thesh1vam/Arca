@@ -25,6 +25,7 @@ import {
   IngestionLeaseManager,
   LockAcquisitionError,
   LockLostError,
+  LockReleaseError,
   LockRenewalError,
   MemoryIngestionLeaseProvider,
 } from '../ingestion/lease.ts'
@@ -241,8 +242,9 @@ test('Phase 4.2.5 Reg 6: Two concurrent lease acquisitions: exactly one succeeds
   `)
 
   const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
-    const isSelect = sql.trim().toUpperCase().startsWith('SELECT')
-    if (isSelect) {
+    const trimmed = sql.trim().toUpperCase()
+    const isSelectOrReturning = trimmed.startsWith('SELECT') || trimmed.includes('RETURNING')
+    if (isSelectOrReturning) {
       const stmt = db.prepare(sql)
       return stmt.all(...params) as unknown as readonly T[]
     }
@@ -311,8 +313,10 @@ test('Phase 4.2.5 Reg 9: Old owner cannot renew or release a replacement owner l
     await provider.renewLease(leaseOld)
   }, LockRenewalError)
 
-  // Old owner attempts release
-  await provider.releaseLease(leaseOld)
+  // Old owner attempts release - must be rejected with LockReleaseError
+  await assert.rejects(async () => {
+    await provider.releaseLease(leaseOld)
+  }, LockReleaseError)
 
   // Verify replacement lease is still alive and owned by owner-new!
   const current = await provider.getLease()
@@ -396,7 +400,7 @@ test('Phase 4.2.5 Reg 11: Lost lease prevents subsequent Vectorize writes and D1
       publisher: 'Pub',
       sourceType: 'whitepaper',
       topics: ['t'],
-      licensingTier: 'academic_open',
+      licensingTier: 'open-access',
     })
   }, LockLostError)
 })
