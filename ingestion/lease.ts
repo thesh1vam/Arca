@@ -43,6 +43,27 @@ export class LockRenewalError extends Error {
   }
 }
 
+export class LockReleaseError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'LockReleaseError'
+  }
+}
+
+/**
+ * Detects transient SQLite lock contention errors across Node node:sqlite and Cloudflare D1.
+ */
+export function isSqliteBusyError(err: unknown): boolean {
+  if (!err) return false
+  const msg = err instanceof Error ? err.message : String(err)
+  return (
+    /database is locked/i.test(msg) ||
+    /SQLITE_BUSY/i.test(msg) ||
+    /d1.*(?:locked|busy)/i.test(msg) ||
+    /sqlite.*(?:locked|busy)/i.test(msg)
+  )
+}
+
 export interface IngestionLease {
   readonly lockId: string
   readonly ownerId: string
@@ -88,6 +109,8 @@ export interface D1IngestionLeaseProviderOptions {
     sql: string,
     params: readonly (string | number | null)[]
   ) => Promise<readonly T[]>
+  readonly maxRetries?: number
+  readonly retryBackoffMs?: number
 }
 
 /**
@@ -99,10 +122,35 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
     sql: string,
     params: readonly (string | number | null)[]
   ) => Promise<readonly T[]>
+  private readonly maxRetries: number
+  private readonly retryBackoffMs: number
 
   constructor(options: D1IngestionLeaseProviderOptions) {
     this.defaultLockId = options.lockId ?? DEFAULT_INGESTION_LOCK_ID
     this.executeD1Query = options.executeD1Query
+    this.maxRetries = options.maxRetries ?? 3
+    this.retryBackoffMs = options.retryBackoffMs ?? 25
+  }
+
+  private async executeWithRetry<T = unknown>(
+    sql: string,
+    params: readonly (string | number | null)[]
+  ): Promise<readonly T[]> {
+    let attempt = 0
+    while (true) {
+      try {
+        return await this.executeD1Query<T>(sql, params)
+      } catch (err) {
+        attempt++
+        if (isSqliteBusyError(err) && attempt <= this.maxRetries) {
+          const jitter = Math.random() * 10
+          const delay = this.retryBackoffMs * (2 ** (attempt - 1)) + jitter
+          await new Promise((resolve) => setTimeout(resolve, delay))
+          continue
+        }
+        throw err
+      }
+    }
   }
 
   async acquireLease(options?: {
@@ -118,7 +166,7 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
     const now = Date.now()
     const expiresAt = now + ttlMs
 
-    // Atomic SQLite UPSERT:
+    // Atomic SQLite UPSERT with RETURNING:
     // If no row exists, inserts with generation=1.
     // If row exists, updates ONLY IF existing lease has expired (expires_at < now).
     const upsertSql = `
@@ -130,18 +178,33 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
         acquired_at = excluded.acquired_at,
         renewed_at = excluded.renewed_at,
         expires_at = excluded.expires_at
-      WHERE ingestion_locks.expires_at < ?;
+      WHERE ingestion_locks.expires_at < ?
+      RETURNING lock_id, owner_id, generation, acquired_at, renewed_at, expires_at;
     `
-    await this.executeD1Query(upsertSql, [lockId, ownerId, now, now, expiresAt, now])
+    const upsertRows = await this.executeWithRetry<D1LockRow>(upsertSql, [
+      lockId,
+      ownerId,
+      now,
+      now,
+      expiresAt,
+      now,
+    ])
 
-    // Inspect current lock state
-    const rows = await this.executeD1Query<D1LockRow>(
-      `SELECT lock_id, owner_id, generation, acquired_at, renewed_at, expires_at FROM ingestion_locks WHERE lock_id = ? LIMIT 1;`,
-      [lockId]
-    )
-    const current = rows[0]
+    let current = upsertRows[0]
 
-    if (!current || current.owner_id !== ownerId) {
+    // If RETURNING was empty, inspect the current lock state:
+    // 1. The lock is held by an active owner (WHERE clause evaluated to false)
+    // 2. Or the database driver/mock executed without RETURNING support
+    // 3. Or an idempotent retry occurred where ownerId was already set by a previous attempt
+    if (!current) {
+      const rows = await this.executeWithRetry<D1LockRow>(
+        `SELECT lock_id, owner_id, generation, acquired_at, renewed_at, expires_at FROM ingestion_locks WHERE lock_id = ? LIMIT 1;`,
+        [lockId]
+      )
+      current = rows[0]
+    }
+
+    if (!current || current.owner_id !== ownerId || current.expires_at <= now) {
       const activeOwner = current ? current.owner_id : 'unknown'
       const activeGen = current ? current.generation : 0
       const remainingMs = current ? Math.max(0, current.expires_at - now) : 0
@@ -170,7 +233,7 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
     const now = Date.now()
     const newExpiresAt = now + ttlMs
 
-    // Conditional UPDATE: only succeeds if owner and generation match AND lease is not already expired
+    // Conditional UPDATE with RETURNING: only succeeds if owner and generation match AND lease is not already expired
     const updateSql = `
       UPDATE ingestion_locks
       SET renewed_at = ?,
@@ -178,9 +241,10 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
       WHERE lock_id = ?
         AND owner_id = ?
         AND generation = ?
-        AND expires_at >= ?;
+        AND expires_at >= ?
+      RETURNING lock_id, owner_id, generation, acquired_at, renewed_at, expires_at;
     `
-    await this.executeD1Query(updateSql, [
+    const updateRows = await this.executeWithRetry<D1LockRow>(updateSql, [
       now,
       newExpiresAt,
       lease.lockId,
@@ -189,21 +253,26 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
       now,
     ])
 
-    const rows = await this.executeD1Query<D1LockRow>(
-      `SELECT lock_id, owner_id, generation, acquired_at, renewed_at, expires_at FROM ingestion_locks WHERE lock_id = ? LIMIT 1;`,
-      [lease.lockId]
-    )
-    const current = rows[0]
+    let current = updateRows[0]
 
-    if (
-      !current ||
-      current.owner_id !== lease.ownerId ||
-      current.generation !== lease.generation ||
-      current.expires_at !== newExpiresAt
-    ) {
-      throw new LockRenewalError(
-        `Failed to renew ingestion lease for '${lease.lockId}': lease was lost or expired (expected owner '${lease.ownerId}', gen ${lease.generation}; found owner '${current?.owner_id ?? 'none'}', gen ${current?.generation ?? 0}).`
+    if (!current) {
+      const rows = await this.executeWithRetry<D1LockRow>(
+        `SELECT lock_id, owner_id, generation, acquired_at, renewed_at, expires_at FROM ingestion_locks WHERE lock_id = ? LIMIT 1;`,
+        [lease.lockId]
       )
+      const inspected = rows[0]
+
+      if (
+        !inspected ||
+        inspected.owner_id !== lease.ownerId ||
+        inspected.generation !== lease.generation ||
+        inspected.expires_at < newExpiresAt
+      ) {
+        throw new LockRenewalError(
+          `Failed to renew ingestion lease for '${lease.lockId}': lease was lost or expired (expected owner '${lease.ownerId}', gen ${lease.generation}; found owner '${inspected?.owner_id ?? 'none'}', gen ${inspected?.generation ?? 0}).`
+        )
+      }
+      current = inspected
     }
 
     return {
@@ -217,14 +286,48 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
   }
 
   async releaseLease(lease: IngestionLease): Promise<void> {
-    // Conditional DELETE: never releases another owner's or newer generation's lease
+    const now = Date.now()
+    // Conditional DELETE with RETURNING: never releases another owner's, newer generation's, or expired lease
     const deleteSql = `
       DELETE FROM ingestion_locks
       WHERE lock_id = ?
         AND owner_id = ?
-        AND generation = ?;
+        AND generation = ?
+        AND expires_at >= ?
+      RETURNING lock_id;
     `
-    await this.executeD1Query(deleteSql, [lease.lockId, lease.ownerId, lease.generation])
+    const deleteRows = await this.executeWithRetry<{ readonly lock_id: string }>(deleteSql, [
+      lease.lockId,
+      lease.ownerId,
+      lease.generation,
+      now,
+    ])
+
+    if (deleteRows.length === 0) {
+      const rows = await this.executeWithRetry<D1LockRow>(
+        `SELECT lock_id, owner_id, generation, expires_at FROM ingestion_locks WHERE lock_id = ? LIMIT 1;`,
+        [lease.lockId]
+      )
+      const current = rows[0]
+
+      if (!current) {
+        throw new LockReleaseError(
+          `Failed to release ingestion lease for '${lease.lockId}': lease does not exist or was already released.`
+        )
+      }
+
+      if (current.owner_id !== lease.ownerId || current.generation !== lease.generation) {
+        throw new LockReleaseError(
+          `Failed to release ingestion lease for '${lease.lockId}': lease was superseded by owner '${current.owner_id}' (generation ${current.generation}, expected '${lease.ownerId}' generation ${lease.generation}). Stale release prohibited.`
+        )
+      }
+
+      if (current.expires_at < now) {
+        throw new LockReleaseError(
+          `Failed to release ingestion lease for '${lease.lockId}': lease has already expired (expired at ${current.expires_at}, current ${now}). Stale release prohibited.`
+        )
+      }
+    }
   }
 
   async getLease(lockId?: string): Promise<IngestionLease | null> {
@@ -346,9 +449,27 @@ export class MemoryIngestionLeaseProvider implements IngestionLeaseProvider {
 
   async releaseLease(lease: IngestionLease): Promise<void> {
     const existing = this.locks.get(lease.lockId)
-    if (existing && existing.ownerId === lease.ownerId && existing.generation === lease.generation) {
-      this.locks.delete(lease.lockId)
+    const now = Date.now()
+
+    if (!existing) {
+      throw new LockReleaseError(
+        `Failed to release ingestion lease for '${lease.lockId}': lease does not exist or was already released.`
+      )
     }
+
+    if (existing.ownerId !== lease.ownerId || existing.generation !== lease.generation) {
+      throw new LockReleaseError(
+        `Failed to release ingestion lease for '${lease.lockId}': lease was superseded by owner '${existing.ownerId}' (generation ${existing.generation}, expected '${lease.ownerId}' generation ${lease.generation}). Stale release prohibited.`
+      )
+    }
+
+    if (existing.expiresAt < now) {
+      throw new LockReleaseError(
+        `Failed to release ingestion lease for '${lease.lockId}': lease has already expired (expired at ${existing.expiresAt}, current ${now}). Stale release prohibited.`
+      )
+    }
+
+    this.locks.delete(lease.lockId)
   }
 
   async getLease(lockId?: string): Promise<IngestionLease | null> {
@@ -438,10 +559,18 @@ export class IngestionLeaseManager {
         return
       }
       try {
-        this.currentLease = await this.provider.renewLease(this.currentLease, {
+        const leaseBeforeRenew = this.currentLease
+        const renewed = await this.provider.renewLease(leaseBeforeRenew, {
           ttlMs: this.ttlMs,
         })
+        if (this.currentLease && !this.isLost) {
+          this.currentLease = renewed
+        }
       } catch (renewErr) {
+        if (!this.currentLease) {
+          // Lease was already released by stop(); heartbeat error is expected
+          return
+        }
         this.isLost = true
         this.lostReason = renewErr instanceof Error ? renewErr.message : String(renewErr)
         this.clearHeartbeat()
@@ -500,13 +629,16 @@ export class IngestionLeaseManager {
    */
   async stop(): Promise<void> {
     this.clearHeartbeat()
-    if (this.currentLease && !this.isLost) {
+    const leaseToRelease = this.currentLease
+    this.currentLease = null
+    if (leaseToRelease && !this.isLost) {
       try {
-        await this.provider.releaseLease(this.currentLease)
+        await this.provider.releaseLease(leaseToRelease)
       } catch (err) {
+        this.isLost = true
+        this.lostReason = err instanceof Error ? err.message : String(err)
         console.error('Warning: Failed to release ingestion lease during cleanup:', err)
-      } finally {
-        this.currentLease = null
+        throw err
       }
     }
   }
@@ -524,5 +656,9 @@ export class IngestionLeaseManager {
 
   isLeaseLost(): boolean {
     return this.isLost
+  }
+
+  getLostReason(): string | null {
+    return this.lostReason
   }
 }
