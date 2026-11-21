@@ -61,6 +61,23 @@ export type CloudflareD1HydrationConfig =
     }
 
 /**
+ * Extracts the base chunk ID from a Vectorize vector ID.
+ * Supports both generation-isolated vector IDs (e.g. "chk-1:g2" -> "chk-1")
+ * and legacy bare chunk IDs (e.g. "chk-1" -> "chk-1").
+ */
+export function parseChunkIdFromVectorId(vectorId: string): string {
+  const marker = ':g'
+  const idx = vectorId.lastIndexOf(marker)
+  if (idx !== -1 && idx > 0) {
+    const suffix = vectorId.slice(idx + marker.length)
+    if (/^\d+$/.test(suffix)) {
+      return vectorId.slice(0, idx)
+    }
+  }
+  return vectorId
+}
+
+/**
  * Cloudflare D1 Chunk Hydration Provider.
  * Supports both native Cloudflare Worker bindings (env.DB) and REST API credentials.
  */
@@ -88,7 +105,7 @@ export class D1ChunkHydrationProvider implements ChunkHydrationProvider {
   ): Promise<readonly HydratedChunk[]> {
     if (matches.length === 0) return []
 
-    const chunkIds = matches.map((m) => m.id)
+    const chunkIds = matches.map((m) => parseChunkIdFromVectorId(m.id))
     const placeholders = chunkIds.map(() => '?').join(', ')
 
     const sql = `
@@ -112,7 +129,9 @@ export class D1ChunkHydrationProvider implements ChunkHydrationProvider {
         d.licensing_tier
       FROM chunks c
       INNER JOIN documents d ON c.document_id = d.document_id
-      WHERE c.chunk_id IN (${placeholders});
+      WHERE c.chunk_id IN (${placeholders})
+        AND d.ingestion_status = 'completed'
+        AND c.generation = d.active_generation;
     `
 
     let rows: readonly D1RawRow[] = []
@@ -233,7 +252,8 @@ function mapRowsToHydratedChunks(
   let rank = 1
 
   for (const match of matches) {
-    const row = rowMap.get(match.id)
+    const baseId = parseChunkIdFromVectorId(match.id)
+    const row = rowMap.get(baseId) ?? rowMap.get(match.id)
     if (!row) {
       // Stale or missing D1 record: skip gracefully without fabricating data
       continue
@@ -314,6 +334,9 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
     readonly contentHash: string
     readonly charCount?: number
     readonly tokenCount?: number
+    readonly generation?: number
+    readonly activeGeneration?: number
+    readonly ingestionStatus?: 'pending' | 'completed' | 'failed'
   }): void {
     const charCount = row.charCount ?? row.content.length
     const tokenCount = row.tokenCount ?? Math.ceil(charCount / 4)
@@ -336,7 +359,10 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
       publisher: row.publisher,
       source_type: row.sourceType,
       licensing_tier: 'open-access',
-    })
+      generation: row.generation ?? 1,
+      active_generation: row.activeGeneration ?? (row.generation ?? 1),
+      ...(row.ingestionStatus ? { ingestion_status: row.ingestionStatus } : { ingestion_status: 'completed' }),
+    } as D1RawRow)
   }
 
   /**
@@ -358,8 +384,24 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
   ): Promise<readonly HydratedChunk[]> {
     const rows: D1RawRow[] = []
     for (const match of matches) {
-      const row = this.records.get(match.id)
+      const baseId = parseChunkIdFromVectorId(match.id)
+      const row = this.records.get(baseId) ?? this.records.get(match.id)
       if (row) {
+        const rowAny = row as unknown as {
+          readonly ingestion_status?: string
+          readonly generation?: number
+          readonly active_generation?: number
+        }
+        if (rowAny.ingestion_status && rowAny.ingestion_status !== 'completed') {
+          continue
+        }
+        if (
+          rowAny.generation !== undefined &&
+          rowAny.active_generation !== undefined &&
+          rowAny.generation !== rowAny.active_generation
+        ) {
+          continue
+        }
         rows.push(row)
       }
     }
