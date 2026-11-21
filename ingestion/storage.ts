@@ -212,7 +212,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     const vectorRecordMap = new Map<string, VectorizeRecord>()
     const vectorRecords = await this.getVectorizeRecordsByIds(candidateVectorIds)
     for (const vr of vectorRecords) {
-      const baseId = parseChunkIdFromVectorId(vr.id)
+      const baseId = (vr.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(vr.id)
       vectorRecordMap.set(baseId, vr)
       vectorRecordMap.set(vr.id, vr)
     }
@@ -1539,8 +1539,8 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
     const d1ChunkMap = new Map(this.savedChunks.map((c) => [c.chunkId, c]))
     const vectorMap = new Map<string, VectorizeRecord>()
     for (const v of this.savedVectorRecords) {
-      const baseId = parseChunkIdFromVectorId(v.id)
-      vectorMap.set(baseId, v)
+      const chunkIdKey = (v.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(v.id)
+      vectorMap.set(chunkIdKey, v)
       vectorMap.set(v.id, v)
     }
 
@@ -1673,6 +1673,8 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
           sectionTitle: chunk.sectionTitle ?? '',
           topics: chunk.topics.join(','),
           charCount: chunk.charCount,
+          generation: lease ? lease.generation : 0,
+          chunkId: chunk.chunkId,
         },
       }
       const existingVecIdx = this.savedVectorRecords.findIndex((v) => v.id === vectorRecordId)
