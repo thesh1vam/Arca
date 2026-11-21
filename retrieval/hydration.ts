@@ -105,7 +105,9 @@ export class D1ChunkHydrationProvider implements ChunkHydrationProvider {
   ): Promise<readonly HydratedChunk[]> {
     if (matches.length === 0) return []
 
-    const chunkIds = matches.map((m) => parseChunkIdFromVectorId(m.id))
+    const chunkIds = matches.map(
+      (m) => (m.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(m.id)
+    )
     const placeholders = chunkIds.map(() => '?').join(', ')
 
     const sql = `
@@ -252,7 +254,8 @@ function mapRowsToHydratedChunks(
   let rank = 1
 
   for (const match of matches) {
-    const baseId = parseChunkIdFromVectorId(match.id)
+    const baseId =
+      (match.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(match.id)
     const row = rowMap.get(baseId) ?? rowMap.get(match.id)
     if (!row) {
       // Stale or missing D1 record: skip gracefully without fabricating data
@@ -384,7 +387,8 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
   ): Promise<readonly HydratedChunk[]> {
     const rows: D1RawRow[] = []
     for (const match of matches) {
-      const baseId = parseChunkIdFromVectorId(match.id)
+      const baseId =
+        (match.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(match.id)
       const row = this.records.get(baseId) ?? this.records.get(match.id)
       if (row) {
         const rowAny = row as unknown as {
