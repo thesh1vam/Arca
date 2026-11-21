@@ -268,7 +268,11 @@ export async function runIngestionPipeline(
       try {
         await activeLeaseManager.stop()
       } catch (stopErr) {
-        console.error('Warning: Error stopping ingestion lease manager:', stopErr)
+        errors.push({
+          sourceId: 'global',
+          stage: 'lease',
+          message: `Ingestion lease release failed during shutdown: ${stopErr instanceof Error ? stopErr.message : String(stopErr)}`,
+        })
       }
     }
   }
