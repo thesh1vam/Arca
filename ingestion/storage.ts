@@ -17,8 +17,10 @@
 import type { DocumentMetadata } from '../knowledge/types.ts'
 import {
   D1IngestionLeaseProvider,
+  type IngestionLease,
   type IngestionLeaseManager,
   type IngestionLeaseProvider,
+  LockLostError,
 } from './lease.ts'
 import type {
   ChunkReconciliationReport,
@@ -35,7 +37,11 @@ export interface KnowledgeStorageProvider {
     doc: DocumentMetadata,
     status?: 'pending' | 'completed' | 'failed'
   ): Promise<void>
-  markDocumentCompleted(documentId: string, chunkCount: number): Promise<void>
+  markDocumentCompleted(
+    documentId: string,
+    chunkCount: number,
+    targetGeneration?: number
+  ): Promise<void>
   markDocumentFailed(documentId: string): Promise<void>
   saveChunks(
     documentId: string,
@@ -43,6 +49,38 @@ export interface KnowledgeStorageProvider {
     vectors: readonly (readonly number[])[],
     allDocumentChunkIds?: readonly string[]
   ): Promise<StorageSaveResult>
+}
+
+/**
+ * Constructs a deterministic generation-isolated Vectorize vector ID.
+ * Fits within Cloudflare Vectorize's 64-byte ID limit.
+ * If generation is not provided or <= 0, returns the base chunkId for backwards compatibility.
+ */
+export function buildVectorRecordId(chunkId: string, generation?: number): string {
+  if (generation === undefined || generation <= 0) {
+    return chunkId
+  }
+  const suffix = `:g${generation}`
+  if (chunkId.length + suffix.length <= 64) {
+    return `${chunkId}${suffix}`
+  }
+  return `${chunkId.slice(0, 64 - suffix.length)}${suffix}`
+}
+
+/**
+ * Extracts the base chunkId from a potentially generation-suffixed Vectorize vector ID.
+ * Returns legacy bare chunkIds unchanged.
+ */
+export function parseChunkIdFromVectorId(vectorId: string): string {
+  const marker = ':g'
+  const idx = vectorId.lastIndexOf(marker)
+  if (idx !== -1 && idx > 0) {
+    const suffix = vectorId.slice(idx + marker.length)
+    if (/^\d+$/.test(suffix)) {
+      return vectorId.slice(0, idx)
+    }
+  }
+  return vectorId
 }
 
 /**
@@ -94,6 +132,20 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }
   }
 
+  private async assertRemoteLeaseOwnership(): Promise<void> {
+    if (this.leaseManager) {
+      await this.leaseManager.assertValidRemote()
+    }
+  }
+
+  private getActiveLease(): IngestionLease | null {
+    if (this.leaseManager) {
+      this.leaseManager.assertValid()
+      return this.leaseManager.getLease()
+    }
+    return null
+  }
+
   async checkDocumentHash(documentId: string): Promise<string | null> {
     const sql = 'SELECT content_hash FROM documents WHERE document_id = ? LIMIT 1;'
     const result = await this.executeD1Query<{ readonly content_hash: string }>(sql, [documentId])
@@ -136,13 +188,14 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       readonly section_title: string | null
       readonly topics_json: string | null
       readonly char_count: number
+      readonly generation?: number
     }
     const d1RowMap = new Map<string, D1ReconciliationRow>()
 
     for (let i = 0; i < chunkIds.length; i += 50) {
       const slice = chunkIds.slice(i, i + 50)
       const placeholders = slice.map(() => '?').join(', ')
-      const sql = `SELECT chunk_id, content_hash, section_title, topics_json, char_count FROM chunks WHERE chunk_id IN (${placeholders});`
+      const sql = `SELECT chunk_id, content_hash, section_title, topics_json, char_count, generation FROM chunks WHERE chunk_id IN (${placeholders});`
       const rows = await this.executeD1Query<D1ReconciliationRow>(sql, slice)
       for (const r of rows) {
         d1RowMap.set(r.chunk_id, r)
@@ -150,9 +203,17 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }
 
     // 2. Fetch existing Vectorize vector records in bounded slices of 100
+    // Query both generation-specific vector IDs (if generation recorded in D1) and legacy bare chunk IDs
+    const candidateVectorIds = chunkIds.flatMap((id) => {
+      const d1Row = d1RowMap.get(id)
+      const gen = d1Row?.generation
+      return gen && gen > 0 ? [buildVectorRecordId(id, gen), id] : [id]
+    })
     const vectorRecordMap = new Map<string, VectorizeRecord>()
-    const vectorRecords = await this.getVectorizeRecordsByIds(chunkIds)
+    const vectorRecords = await this.getVectorizeRecordsByIds(candidateVectorIds)
     for (const vr of vectorRecords) {
+      const baseId = parseChunkIdFromVectorId(vr.id)
+      vectorRecordMap.set(baseId, vr)
       vectorRecordMap.set(vr.id, vr)
     }
 
@@ -242,58 +303,195 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     status: 'pending' | 'completed' | 'failed' = 'pending'
   ): Promise<void> {
     this.assertLeaseOwnership()
-    const sql = `
-      INSERT INTO documents (
-        document_id, source_id, title, canonical_url, publisher,
-        source_type, topics_json, licensing_tier, content_hash,
-        ingestion_status, chunk_count, ingested_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(document_id) DO UPDATE SET
-        title = excluded.title,
-        canonical_url = excluded.canonical_url,
-        publisher = excluded.publisher,
-        source_type = excluded.source_type,
-        topics_json = excluded.topics_json,
-        licensing_tier = excluded.licensing_tier,
-        content_hash = excluded.content_hash,
-        ingestion_status = CASE
-          WHEN documents.ingestion_status = 'completed' THEN 'completed'
-          ELSE excluded.ingestion_status
-        END,
-        chunk_count = CASE
-          WHEN documents.ingestion_status = 'completed' THEN documents.chunk_count
-          ELSE excluded.chunk_count
-        END,
-        ingested_at = excluded.ingested_at;
-    `
-    const params = [
-      doc.documentId,
-      doc.sourceId,
-      doc.title,
-      doc.canonicalUrl,
-      doc.publisher,
-      doc.sourceType,
-      JSON.stringify(doc.topics),
-      doc.licensingTier,
-      doc.contentHash ?? '',
-      status,
-      0,
-      doc.ingestedAt ?? Date.now(),
-    ]
+    const lease = this.getActiveLease()
 
-    await this.executeD1Query(sql, params)
+    if (lease) {
+      const now = Date.now()
+      const sql = `
+        INSERT INTO documents (
+          document_id, source_id, title, canonical_url, publisher,
+          source_type, topics_json, licensing_tier, content_hash,
+          ingestion_status, chunk_count, ingested_at, active_generation
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM ingestion_locks
+          WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+        )
+        ON CONFLICT(document_id) DO UPDATE SET
+          title = excluded.title,
+          canonical_url = excluded.canonical_url,
+          publisher = excluded.publisher,
+          source_type = excluded.source_type,
+          topics_json = excluded.topics_json,
+          licensing_tier = excluded.licensing_tier,
+          content_hash = excluded.content_hash,
+          ingestion_status = CASE
+            WHEN documents.ingestion_status = 'completed' THEN 'completed'
+            ELSE excluded.ingestion_status
+          END,
+          chunk_count = CASE
+            WHEN documents.ingestion_status = 'completed' THEN documents.chunk_count
+            ELSE excluded.chunk_count
+          END,
+          ingested_at = excluded.ingested_at,
+          active_generation = CASE
+            WHEN documents.ingestion_status = 'completed' THEN documents.active_generation
+            ELSE excluded.active_generation
+          END
+        WHERE EXISTS (
+          SELECT 1 FROM ingestion_locks
+          WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+        )
+        RETURNING document_id;
+      `
+      const params = [
+        doc.documentId,
+        doc.sourceId,
+        doc.title,
+        doc.canonicalUrl,
+        doc.publisher,
+        doc.sourceType,
+        JSON.stringify(doc.topics),
+        doc.licensingTier,
+        doc.contentHash ?? '',
+        status,
+        0,
+        doc.ingestedAt ?? now,
+        lease.generation,
+        lease.lockId,
+        lease.ownerId,
+        lease.generation,
+        now,
+        lease.lockId,
+        lease.ownerId,
+        lease.generation,
+        now,
+      ]
+
+      const rows = await this.executeD1Query<{ readonly document_id: string }>(sql, params)
+      if (rows.length === 0) {
+        throw new LockLostError(
+          `saveDocument rejected: lease ownership check failed in D1 for lock '${lease.lockId}' (owner '${lease.ownerId}', generation ${lease.generation}). Stale worker mutation prevented.`
+        )
+      }
+    } else {
+      const sql = `
+        INSERT INTO documents (
+          document_id, source_id, title, canonical_url, publisher,
+          source_type, topics_json, licensing_tier, content_hash,
+          ingestion_status, chunk_count, ingested_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(document_id) DO UPDATE SET
+          title = excluded.title,
+          canonical_url = excluded.canonical_url,
+          publisher = excluded.publisher,
+          source_type = excluded.source_type,
+          topics_json = excluded.topics_json,
+          licensing_tier = excluded.licensing_tier,
+          content_hash = excluded.content_hash,
+          ingestion_status = CASE
+            WHEN documents.ingestion_status = 'completed' THEN 'completed'
+            ELSE excluded.ingestion_status
+          END,
+          chunk_count = CASE
+            WHEN documents.ingestion_status = 'completed' THEN documents.chunk_count
+            ELSE excluded.chunk_count
+          END,
+          ingested_at = excluded.ingested_at;
+      `
+      const params = [
+        doc.documentId,
+        doc.sourceId,
+        doc.title,
+        doc.canonicalUrl,
+        doc.publisher,
+        doc.sourceType,
+        JSON.stringify(doc.topics),
+        doc.licensingTier,
+        doc.contentHash ?? '',
+        status,
+        0,
+        doc.ingestedAt ?? Date.now(),
+      ]
+
+      await this.executeD1Query(sql, params)
+    }
   }
 
-  async markDocumentCompleted(documentId: string, chunkCount: number): Promise<void> {
+  async markDocumentCompleted(
+    documentId: string,
+    chunkCount: number,
+    targetGeneration?: number
+  ): Promise<void> {
     this.assertLeaseOwnership()
-    const sql = `UPDATE documents SET ingestion_status = 'completed', chunk_count = ? WHERE document_id = ?;`
-    await this.executeD1Query(sql, [chunkCount, documentId])
+    const lease = this.getActiveLease()
+    const genToSet = targetGeneration ?? (lease ? lease.generation : 1)
+    if (lease) {
+      const now = Date.now()
+      const sql = `
+        UPDATE documents
+        SET ingestion_status = 'completed',
+            chunk_count = ?,
+            active_generation = ?
+        WHERE document_id = ?
+          AND EXISTS (
+            SELECT 1 FROM ingestion_locks
+            WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+          )
+        RETURNING document_id;
+      `
+      const rows = await this.executeD1Query<{ readonly document_id: string }>(sql, [
+        chunkCount,
+        genToSet,
+        documentId,
+        lease.lockId,
+        lease.ownerId,
+        lease.generation,
+        now,
+      ])
+      if (rows.length === 0) {
+        throw new LockLostError(
+          `markDocumentCompleted rejected: lease ownership check failed in D1 for lock '${lease.lockId}' (owner '${lease.ownerId}', generation ${lease.generation}). Stale worker mutation prevented.`
+        )
+      }
+    } else {
+      const sql = `UPDATE documents SET ingestion_status = 'completed', chunk_count = ?, active_generation = ? WHERE document_id = ?;`
+      await this.executeD1Query(sql, [chunkCount, genToSet, documentId])
+    }
   }
 
   async markDocumentFailed(documentId: string): Promise<void> {
     this.assertLeaseOwnership()
-    const sql = `UPDATE documents SET ingestion_status = 'failed' WHERE document_id = ?;`
-    await this.executeD1Query(sql, [documentId])
+    const lease = this.getActiveLease()
+    if (lease) {
+      const now = Date.now()
+      const sql = `
+        UPDATE documents
+        SET ingestion_status = 'failed'
+        WHERE document_id = ?
+          AND EXISTS (
+            SELECT 1 FROM ingestion_locks
+            WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+          )
+        RETURNING document_id;
+      `
+      const rows = await this.executeD1Query<{ readonly document_id: string }>(sql, [
+        documentId,
+        lease.lockId,
+        lease.ownerId,
+        lease.generation,
+        now,
+      ])
+      if (rows.length === 0) {
+        throw new LockLostError(
+          `markDocumentFailed rejected: lease ownership check failed in D1 for lock '${lease.lockId}' (owner '${lease.ownerId}', generation ${lease.generation}). Stale worker mutation prevented.`
+        )
+      }
+    } else {
+      const sql = `UPDATE documents SET ingestion_status = 'failed' WHERE document_id = ?;`
+      await this.executeD1Query(sql, [documentId])
+    }
   }
 
   async saveChunks(
@@ -303,6 +501,9 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     allDocumentChunkIds?: readonly string[]
   ): Promise<StorageSaveResult> {
     this.assertLeaseOwnership()
+    const lease = this.getActiveLease()
+    const currentGen = lease ? lease.generation : 1
+
     if (chunks.length !== vectors.length) {
       throw new Error(
         `Chunk count (${chunks.length}) does not match vector count (${vectors.length}).`
@@ -325,6 +526,20 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     )
     const wasPreviouslyCompleted = existingDocRows[0]?.ingestion_status === 'completed'
     const previousChunkCount = existingDocRows[0]?.chunk_count ?? 0
+    let previousActiveGeneration = 1
+    if (wasPreviouslyCompleted) {
+      try {
+        const genRows = await this.executeD1Query<{ readonly active_generation?: number }>(
+          'SELECT active_generation FROM documents WHERE document_id = ? LIMIT 1;',
+          [documentId]
+        )
+        if (genRows[0]?.active_generation !== undefined) {
+          previousActiveGeneration = genRows[0].active_generation
+        }
+      } catch {
+        previousActiveGeneration = 1
+      }
+    }
 
     // Identify newly created chunks that did NOT exist before this run
     const newlyCreatedChunkIds = chunks
@@ -378,7 +593,12 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     const previousVectors: VectorizeRecord[] = []
     if (preExistingChunkIds.length > 0) {
       try {
-        const fetched = await this.getVectorizeRecordsByIds(preExistingChunkIds)
+        const candidateVectorIds = preExistingChunkIds.flatMap((id) => {
+          const oldRow = previousD1ChunkMap.get(id)
+          const gen = oldRow && typeof (oldRow as any).generation === 'number' ? (oldRow as any).generation : undefined
+          return gen && gen > 0 ? [buildVectorRecordId(id, gen), id] : [id]
+        })
+        const fetched = await this.getVectorizeRecordsByIds(candidateVectorIds)
         previousVectors.push(...fetched)
       } catch (getErr) {
         throw new Error(
@@ -392,8 +612,12 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       const vec = vectors[idx]
       if (!vec) throw new Error(`Missing vector at index ${idx}`)
 
+      const vectorId = lease
+        ? buildVectorRecordId(chunk.chunkId, lease.generation)
+        : chunk.chunkId
+
       return {
-        id: chunk.chunkId,
+        id: vectorId,
         values: vec,
         metadata: {
           sourceId: chunk.sourceId,
@@ -401,6 +625,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
           sectionTitle: chunk.sectionTitle ?? '',
           topics: chunk.topics.join(','),
           charCount: chunk.charCount,
+          generation: currentGen,
+          chunkId: chunk.chunkId,
         },
       }
     })
@@ -432,7 +658,36 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }
 
     // Step 2: Write chunk records to D1 with compensation on failure
-    const d1Sql = `
+    const d1ConditionalSql = `
+      INSERT INTO chunks (
+        chunk_id, document_id, source_id, source_title, section_title,
+        section_hierarchy_json, page_number, topics_json, content,
+        content_hash, token_count, char_count, embedding_model,
+        vector_dimensions, ingested_at, generation
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (
+        SELECT 1 FROM ingestion_locks
+        WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+      )
+      ON CONFLICT(chunk_id) DO UPDATE SET
+        section_title = excluded.section_title,
+        section_hierarchy_json = excluded.section_hierarchy_json,
+        topics_json = excluded.topics_json,
+        content = excluded.content,
+        content_hash = excluded.content_hash,
+        token_count = excluded.token_count,
+        char_count = excluded.char_count,
+        ingested_at = excluded.ingested_at,
+        generation = excluded.generation
+      WHERE EXISTS (
+        SELECT 1 FROM ingestion_locks
+        WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+      )
+      RETURNING chunk_id;
+    `
+
+    const d1UnconditionalSql = `
       INSERT INTO chunks (
         chunk_id, document_id, source_id, source_title, section_title,
         section_hierarchy_json, page_number, topics_json, content,
@@ -454,29 +709,68 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     try {
       this.assertLeaseOwnership()
       for (const chunk of chunks) {
-        const params = [
-          chunk.chunkId,
-          chunk.documentId,
-          chunk.sourceId,
-          chunk.sourceTitle,
-          chunk.sectionTitle ?? null,
-          JSON.stringify(chunk.sectionHierarchy),
-          null,
-          JSON.stringify(chunk.topics),
-          chunk.content,
-          chunk.contentHash,
-          chunk.tokenCount,
-          chunk.charCount,
-          '@cf/baai/bge-base-en-v1.5',
-          768,
-          now,
-        ]
-        await this.executeD1Query(d1Sql, params)
+        if (lease) {
+          const nowMs = Date.now()
+          const params = [
+            chunk.chunkId,
+            chunk.documentId,
+            chunk.sourceId,
+            chunk.sourceTitle,
+            chunk.sectionTitle ?? null,
+            JSON.stringify(chunk.sectionHierarchy),
+            null,
+            JSON.stringify(chunk.topics),
+            chunk.content,
+            chunk.contentHash,
+            chunk.tokenCount,
+            chunk.charCount,
+            '@cf/baai/bge-base-en-v1.5',
+            768,
+            now,
+            lease.generation,
+            lease.lockId,
+            lease.ownerId,
+            lease.generation,
+            nowMs,
+            lease.lockId,
+            lease.ownerId,
+            lease.generation,
+            nowMs,
+          ]
+          const rows = await this.executeD1Query<{ readonly chunk_id: string }>(d1ConditionalSql, params)
+          if (rows.length === 0) {
+            throw new LockLostError(
+              `saveChunks rejected: lease ownership check failed in D1 for lock '${lease.lockId}' (owner '${lease.ownerId}', generation ${lease.generation}). Stale worker mutation prevented.`
+            )
+          }
+        } else {
+          const params = [
+            chunk.chunkId,
+            chunk.documentId,
+            chunk.sourceId,
+            chunk.sourceTitle,
+            chunk.sectionTitle ?? null,
+            JSON.stringify(chunk.sectionHierarchy),
+            null,
+            JSON.stringify(chunk.topics),
+            chunk.content,
+            chunk.contentHash,
+            chunk.tokenCount,
+            chunk.charCount,
+            '@cf/baai/bge-base-en-v1.5',
+            768,
+            now,
+          ]
+          await this.executeD1Query(d1UnconditionalSql, params)
+        }
       }
     } catch (d1Err) {
+      if (d1Err instanceof LockLostError) {
+        throw d1Err
+      }
       // If lease ownership was lost, fail closed immediately without running compensation
       try {
-        this.assertLeaseOwnership()
+        await this.assertRemoteLeaseOwnership()
       } catch (leaseErr) {
         throw new Error(
           `D1 chunk persistence failed (${d1Err instanceof Error ? d1Err.message : String(d1Err)}); compensation aborted because ingestion lease was lost: ${leaseErr instanceof Error ? leaseErr.message : String(leaseErr)}`
@@ -487,13 +781,39 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
       // SAFE COMPENSATION:
       // 1. Roll back newly created vector IDs that did not exist before this run
+      // Check D1 to avoid deleting vector IDs that are currently active in any completed document!
       if (newlyCreatedChunkIds.length > 0) {
         try {
-          this.assertLeaseOwnership()
-          const deleteRes = await this.deleteVectorizeRecords(newlyCreatedChunkIds)
-          for (const mutId of deleteRes.mutationIds) {
-            await this.waitForMutation(mutId)
-            confirmedMutationIds.push(mutId)
+          await this.assertRemoteLeaseOwnership()
+          let safeToDeleteChunkIds = newlyCreatedChunkIds
+          try {
+            const activeRefs = new Set<string>()
+            for (let i = 0; i < newlyCreatedChunkIds.length; i += 50) {
+              const slice = newlyCreatedChunkIds.slice(i, i + 50)
+              const placeholders = slice.map(() => '?').join(', ')
+              const activeRows = await this.executeD1Query<{ readonly chunk_id: string }>(
+                `SELECT DISTINCT c.chunk_id FROM chunks c JOIN documents d ON c.document_id = d.document_id WHERE c.chunk_id IN (${placeholders}) AND d.ingestion_status = 'completed';`,
+                slice
+              )
+              for (const r of activeRows) {
+                activeRefs.add(r.chunk_id)
+              }
+            }
+            safeToDeleteChunkIds = newlyCreatedChunkIds.filter((id) => !activeRefs.has(id))
+          } catch {
+            // If query fails, fall back to newlyCreatedChunkIds
+          }
+
+          if (safeToDeleteChunkIds.length > 0) {
+            // In generation-isolated mode, target only this generation's vector ID (never touching newer or other generation vectors)
+            const safeToDeleteVectorIds = lease
+              ? safeToDeleteChunkIds.map((id) => buildVectorRecordId(id, lease.generation))
+              : safeToDeleteChunkIds
+            const deleteRes = await this.deleteVectorizeRecords(safeToDeleteVectorIds)
+            for (const mutId of deleteRes.mutationIds) {
+              await this.waitForMutation(mutId)
+              confirmedMutationIds.push(mutId)
+            }
           }
         } catch (compensationErr) {
           const msg = `Vectorize rollback of new vectors failed: ${compensationErr instanceof Error ? compensationErr.message : String(compensationErr)}`
@@ -502,15 +822,24 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         }
 
         try {
-          this.assertLeaseOwnership()
+          await this.assertRemoteLeaseOwnership()
+          const compLease = this.getActiveLease()
+          const compNow = Date.now()
           // Batch deletion in slices of 50 to respect SQLite bound parameter limits
           for (let i = 0; i < newlyCreatedChunkIds.length; i += 50) {
             const slice = newlyCreatedChunkIds.slice(i, i + 50)
             const placeholders = slice.map(() => '?').join(', ')
-            await this.executeD1Query(
-              `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
-              [...slice, documentId]
-            )
+            if (compLease) {
+              await this.executeD1Query(
+                `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? AND EXISTS (SELECT 1 FROM ingestion_locks WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?);`,
+                [...slice, documentId, compLease.lockId, compLease.ownerId, compLease.generation, compNow]
+              )
+            } else {
+              await this.executeD1Query(
+                `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
+                [...slice, documentId]
+              )
+            }
           }
         } catch (d1CleanupErr) {
           const msg = `D1 cleanup for failed chunk insert failed: ${d1CleanupErr instanceof Error ? d1CleanupErr.message : String(d1CleanupErr)}`
@@ -522,25 +851,57 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       // 2. Restore overwritten pre-existing D1 chunk rows from snapshot
       if (previousD1ChunkMap.size > 0) {
         try {
+          await this.assertRemoteLeaseOwnership()
           for (const [, oldRow] of previousD1ChunkMap) {
-            const params = [
-              oldRow.chunk_id,
-              oldRow.document_id,
-              oldRow.source_id,
-              oldRow.source_title,
-              oldRow.section_title,
-              oldRow.section_hierarchy_json,
-              oldRow.page_number,
-              oldRow.topics_json,
-              oldRow.content,
-              oldRow.content_hash,
-              oldRow.token_count,
-              oldRow.char_count,
-              oldRow.embedding_model,
-              oldRow.vector_dimensions,
-              oldRow.ingested_at,
-            ]
-            await this.executeD1Query(d1Sql, params)
+            if (lease) {
+              const nowMs = Date.now()
+              const params = [
+                oldRow.chunk_id,
+                oldRow.document_id,
+                oldRow.source_id,
+                oldRow.source_title,
+                oldRow.section_title,
+                oldRow.section_hierarchy_json,
+                oldRow.page_number,
+                oldRow.topics_json,
+                oldRow.content,
+                oldRow.content_hash,
+                oldRow.token_count,
+                oldRow.char_count,
+                oldRow.embedding_model,
+                oldRow.vector_dimensions,
+                oldRow.ingested_at,
+                lease.generation,
+                lease.lockId,
+                lease.ownerId,
+                lease.generation,
+                nowMs,
+                lease.lockId,
+                lease.ownerId,
+                lease.generation,
+                nowMs,
+              ]
+              await this.executeD1Query(d1ConditionalSql, params)
+            } else {
+              const params = [
+                oldRow.chunk_id,
+                oldRow.document_id,
+                oldRow.source_id,
+                oldRow.source_title,
+                oldRow.section_title,
+                oldRow.section_hierarchy_json,
+                oldRow.page_number,
+                oldRow.topics_json,
+                oldRow.content,
+                oldRow.content_hash,
+                oldRow.token_count,
+                oldRow.char_count,
+                oldRow.embedding_model,
+                oldRow.vector_dimensions,
+                oldRow.ingested_at,
+              ]
+              await this.executeD1Query(d1UnconditionalSql, params)
+            }
           }
         } catch (restoreD1Err) {
           const msg = `D1 restoration of overwritten chunk rows failed: ${restoreD1Err instanceof Error ? restoreD1Err.message : String(restoreD1Err)}`
@@ -552,7 +913,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       // 3. Restore overwritten pre-existing vectors to their exact previous embeddings!
       if (previousVectors.length > 0) {
         try {
-          this.assertLeaseOwnership()
+          await this.assertRemoteLeaseOwnership()
           const restoreRes = await this.upsertVectorizeRecords(previousVectors)
           if (!restoreRes.mutationId) {
             throw new Error('Vectorize restoration upsert did not return a mutationId')
@@ -566,11 +927,11 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         }
       }
 
-      // 4. Document status handling: preserve previous completed status if already completed
+      // 4. Document status handling: preserve previous completed status and active_generation if already completed
       try {
-        this.assertLeaseOwnership()
+        await this.assertRemoteLeaseOwnership()
         if (wasPreviouslyCompleted) {
-          await this.markDocumentCompleted(documentId, previousChunkCount)
+          await this.markDocumentCompleted(documentId, previousChunkCount, previousActiveGeneration)
         } else {
           await this.markDocumentFailed(documentId)
         }
@@ -592,30 +953,90 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       )
     }
 
-    // Step 3: POST-COMMIT STALE PRUNING
-    // Stale chunks are pruned ONLY AFTER new writes have successfully committed to both Vectorize and D1!
     const validChunkIds = new Set(
       allDocumentChunkIds ??
         (chunks.length > 0 ? chunks.map((c) => c.chunkId) : [...existingChunkIds])
     )
-    const staleIds = [...existingChunkIds].filter((id) => !validChunkIds.has(id))
-    let staleChunksPruned = 0
+    const validChunkIdsList = Array.from(validChunkIds)
 
-    if (staleIds.length > 0) {
+    // Step 3: Align all valid document chunks (including deduplicated ones) to current generation
+    this.assertLeaseOwnership()
+    if (validChunkIdsList.length > 0) {
+      if (lease) {
+        const nowMs = Date.now()
+        for (let i = 0; i < validChunkIdsList.length; i += 50) {
+          const slice = validChunkIdsList.slice(i, i + 50)
+          const placeholders = slice.map(() => '?').join(', ')
+          const updateChunkGenSql = `
+            UPDATE chunks
+            SET generation = ?
+            WHERE document_id = ?
+              AND chunk_id IN (${placeholders})
+              AND EXISTS (
+                SELECT 1 FROM ingestion_locks
+                WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+              )
+            RETURNING chunk_id;
+          `
+          const updatedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
+            updateChunkGenSql,
+            [lease.generation, documentId, ...slice, lease.lockId, lease.ownerId, lease.generation, nowMs]
+          )
+          if (updatedRows.length === 0) {
+            throw new LockLostError(
+              `saveChunks rejected: lease ownership check failed in D1 during chunk generation update for lock '${lease.lockId}' (owner '${lease.ownerId}', generation ${lease.generation}). Stale worker mutation prevented.`
+            )
+          }
+        }
+      } else {
+        for (let i = 0; i < validChunkIdsList.length; i += 50) {
+          const slice = validChunkIdsList.slice(i, i + 50)
+          const placeholders = slice.map(() => '?').join(', ')
+          await this.executeD1Query(
+            `UPDATE chunks SET generation = ? WHERE document_id = ? AND chunk_id IN (${placeholders});`,
+            [currentGen, documentId, ...slice]
+          )
+        }
+      }
+    }
+
+    let staleChunksPruned = 0
+    const pruneStaleChunks = async (): Promise<void> => {
+      const staleIds = [...existingChunkIds].filter((id) => !validChunkIds.has(id))
+      if (staleIds.length === 0) return
+
       try {
-        this.assertLeaseOwnership()
-        const deleteRes = await this.deleteVectorizeRecords(staleIds)
+        await this.assertRemoteLeaseOwnership()
+
+        const staleVectorIds = lease
+          ? staleIds.flatMap((id) => [
+              buildVectorRecordId(id, previousActiveGeneration),
+              id,
+            ])
+          : staleIds
+
+        const deleteRes = await this.deleteVectorizeRecords(staleVectorIds)
         for (const mutId of deleteRes.mutationIds) {
           await this.waitForMutation(mutId)
           confirmedMutationIds.push(mutId)
         }
+
+        const pruneLease = this.getActiveLease()
+        const pruneNow = Date.now()
         for (let i = 0; i < staleIds.length; i += 50) {
           const slice = staleIds.slice(i, i + 50)
           const placeholders = slice.map(() => '?').join(', ')
-          await this.executeD1Query(
-            `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
-            [...slice, documentId]
-          )
+          if (pruneLease) {
+            await this.executeD1Query(
+              `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? AND EXISTS (SELECT 1 FROM ingestion_locks WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?);`,
+              [...slice, documentId, pruneLease.lockId, pruneLease.ownerId, pruneLease.generation, pruneNow]
+            )
+          } else {
+            await this.executeD1Query(
+              `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
+              [...slice, documentId]
+            )
+          }
         }
         staleChunksPruned = staleIds.length
       } catch (pruneErr) {
@@ -625,10 +1046,25 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       }
     }
 
-    // Step 4: Mark document completed with final valid chunk count
-    this.assertLeaseOwnership()
-    const finalChunkCount = validChunkIds.size
-    await this.markDocumentCompleted(documentId, finalChunkCount)
+    if (wasPreviouslyCompleted) {
+      // Step 4: For document replacements, conditionally publish new active generation FIRST
+      // This guarantees that the previous generation remains available and searchable throughout
+      // ingestion until the replacement is published to D1
+      this.assertLeaseOwnership()
+      const finalChunkCount = validChunkIds.size
+      await this.markDocumentCompleted(documentId, finalChunkCount, lease ? lease.generation : currentGen)
+
+      // Step 5: Post-publication old generation cleanup
+      await pruneStaleChunks()
+    } else {
+      // Step 4: For initial document ingestion, prune any stale chunks BEFORE marking document completed
+      await pruneStaleChunks()
+
+      // Step 5: Mark document completed with final valid chunk count
+      this.assertLeaseOwnership()
+      const finalChunkCount = validChunkIds.size
+      await this.markDocumentCompleted(documentId, finalChunkCount, lease ? lease.generation : currentGen)
+    }
 
     return {
       d1Saved: chunks.length,
@@ -1063,6 +1499,20 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
     }
   }
 
+  private async assertRemoteLeaseOwnership(): Promise<void> {
+    if (this.leaseManager) {
+      await this.leaseManager.assertValidRemote()
+    }
+  }
+
+  private getActiveLease(): IngestionLease | null {
+    if (this.leaseManager) {
+      this.leaseManager.assertValid()
+      return this.leaseManager.getLease()
+    }
+    return null
+  }
+
   async checkDocumentHash(documentId: string): Promise<string | null> {
     return this.storedDocumentHashes.get(documentId) ?? null
   }
@@ -1087,7 +1537,12 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
     }
 
     const d1ChunkMap = new Map(this.savedChunks.map((c) => [c.chunkId, c]))
-    const vectorMap = new Map(this.savedVectorRecords.map((v) => [v.id, v]))
+    const vectorMap = new Map<string, VectorizeRecord>()
+    for (const v of this.savedVectorRecords) {
+      const baseId = parseChunkIdFromVectorId(v.id)
+      vectorMap.set(baseId, v)
+      vectorMap.set(v.id, v)
+    }
 
     const fullyConsistentChunkIds = new Set<string>()
     const chunksNeedingEmbedding: IngestionChunk[] = []
@@ -1163,7 +1618,11 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
     }
   }
 
-  async markDocumentCompleted(documentId: string, _chunkCount: number): Promise<void> {
+  async markDocumentCompleted(
+    documentId: string,
+    _chunkCount: number,
+    _targetGeneration?: number
+  ): Promise<void> {
     this.documentStatuses.set(documentId, 'completed')
   }
 
@@ -1200,8 +1659,13 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       }
       this.storedChunkHashes.add(chunk.contentHash)
 
+      const lease = this.getActiveLease()
+      const vectorRecordId = lease
+        ? buildVectorRecordId(chunk.chunkId, lease.generation)
+        : chunk.chunkId
+
       const vectorRecord: VectorizeRecord = {
-        id: chunk.chunkId,
+        id: vectorRecordId,
         values: vec,
         metadata: {
           sourceId: chunk.sourceId,
@@ -1211,7 +1675,7 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
           charCount: chunk.charCount,
         },
       }
-      const existingVecIdx = this.savedVectorRecords.findIndex((v) => v.id === chunk.chunkId)
+      const existingVecIdx = this.savedVectorRecords.findIndex((v) => v.id === vectorRecordId)
       if (existingVecIdx !== -1) {
         this.savedVectorRecords[existingVecIdx] = vectorRecord
       } else {
@@ -1239,7 +1703,8 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       }
       for (let i = this.savedVectorRecords.length - 1; i >= 0; i--) {
         const v = this.savedVectorRecords[i]
-        if (v && staleSet.has(v.id)) {
+        const baseId = v ? parseChunkIdFromVectorId(v.id) : ''
+        if (v && (staleSet.has(v.id) || staleSet.has(baseId))) {
           this.savedVectorRecords.splice(i, 1)
         }
       }
