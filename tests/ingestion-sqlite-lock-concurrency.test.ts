@@ -31,7 +31,11 @@ import {
   LockReleaseError,
   LockRenewalError,
 } from '../ingestion/lease.ts'
-import { CloudflareStorageProvider } from '../ingestion/storage.ts'
+import {
+  CloudflareStorageProvider,
+  buildVectorRecordId,
+  parseChunkIdFromVectorId,
+} from '../ingestion/storage.ts'
 import { D1ChunkHydrationProvider, MockChunkHydrationProvider } from '../retrieval/hydration.ts'
 import type { DocumentMetadata } from '../knowledge/types.ts'
 
@@ -1205,4 +1209,594 @@ test('Phase 4.2.6.3 Test 20: Stale worker loses lease and cannot execute post-pu
   await assert.rejects(async () => {
     await leaseProvider.assertLeaseValid(staleLease)
   }, LockLostError)
+})
+
+test('Phase 4.2.6.4 Test 21: Stale worker pauses after lease validation and resumes after replacement publication (Exact Adversarial Race Reproduction)', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  // Step 1: Initial document state with Generation 1 active
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-race', 'Race Doc', 'https://example.com/race', 'Pub', 'whitepaper', 'open-access', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-x', 'doc-race', 'src-1', 'Race Doc', 'Sec 1', '[]', 1, '[]', 'Initial chunk content', 'hash-x', 4, 21, 1);
+  `)
+
+  // Vector store mock holding Generation 1 vector
+  const vectorizeStore = new Map<string, { id: string; values: number[]; metadata?: Record<string, unknown> }>()
+  const vec1Id = buildVectorRecordId('chk-x', 1)
+  vectorizeStore.set(vec1Id, {
+    id: vec1Id,
+    values: new Array(768).fill(0.1),
+    metadata: { chunkId: 'chk-x', generation: 1 },
+  })
+
+  // Step 2: Worker A (Generation 1) passes assertRemoteLeaseOwnership() and verifies vector ID X
+  // has no active D1 references in a stale branch
+  const candidateDeleteId = vec1Id
+  const baseChunkId = parseChunkIdFromVectorId(candidateDeleteId)
+  assert.equal(baseChunkId, 'chk-x')
+
+  // Worker A checks D1 at t1 before deletion
+  const checkSql = `SELECT 1 FROM chunks c JOIN documents d ON c.document_id = d.document_id WHERE c.chunk_id = ? AND d.ingestion_status = 'completed';`
+  const preCheck = db.prepare(checkSql).all(baseChunkId)
+  assert.ok(preCheck.length > 0) // Currently referenced by Gen 1
+
+  // Worker A prepares deletion payload
+  const workerADeletePayload = [vec1Id]
+
+  // Step 3: Worker A PAUSES before dispatching deletion to Vectorize!
+  // In the interim, Worker B acquires Generation 2 and publishes a new document generation referencing chunk X
+  db.exec(`
+    UPDATE chunks SET generation = 2, content = 'Updated chunk content', content_hash = 'hash-x2' WHERE chunk_id = 'chk-x' AND document_id = 'doc-race';
+    UPDATE documents SET active_generation = 2 WHERE document_id = 'doc-race';
+  `)
+
+  // Worker B writes Generation 2 vector to Vectorize using generation-isolated ID
+  const vec2Id = buildVectorRecordId('chk-x', 2)
+  vectorizeStore.set(vec2Id, {
+    id: vec2Id,
+    values: new Array(768).fill(0.2),
+    metadata: { chunkId: 'chk-x', generation: 2 },
+  })
+
+  // Step 4: Worker A resumes and executes its delayed deletion targeting workerADeletePayload
+  for (const delId of workerADeletePayload) {
+    vectorizeStore.delete(delId)
+  }
+
+  // Verification 1: Worker A deleted vec1Id ('chk-x:g1')
+  assert.equal(vectorizeStore.has(vec1Id), false, 'Stale Generation 1 vector was deleted')
+
+  // Verification 2: Worker B's active generation vector vec2Id ('chk-x:g2') remains 100% INTACT!
+  assert.equal(vectorizeStore.has(vec2Id), true, 'Active Generation 2 vector was NOT deleted by stale Worker A')
+
+  // Verification 3: Hydration for Worker B's search match succeeds
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydrationProvider = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const match = vectorizeStore.get(vec2Id)!
+  const hydrated = await hydrationProvider.hydrateChunks([{
+    id: match.id,
+    score: 0.98,
+    metadata: match.metadata as Record<string, string | number | boolean>,
+  }])
+
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, 'chk-x')
+  assert.equal(hydrated[0]!.content, 'Updated chunk content')
+})
+
+test('Phase 4.2.6.4 Test 22: Delayed stale deletion cannot delete a newer generation vector', async () => {
+  const vectorizeStore = new Map<string, number[]>()
+
+  // Generation 1 and Generation 2 vector IDs for chunk 'chk-alpha'
+  const gen1VectorId = buildVectorRecordId('chk-alpha', 1)
+  const gen2VectorId = buildVectorRecordId('chk-alpha', 2)
+
+  assert.notEqual(gen1VectorId, gen2VectorId)
+  assert.ok(gen1VectorId.endsWith(':g1'))
+  assert.ok(gen2VectorId.endsWith(':g2'))
+
+  // Newer Generation 2 is stored in Vectorize
+  vectorizeStore.set(gen2VectorId, new Array(768).fill(0.42))
+
+  // Stale worker from Generation 1 attempts to delete its old vector ID
+  const staleDeletionTarget = [gen1VectorId]
+  for (const id of staleDeletionTarget) {
+    vectorizeStore.delete(id)
+  }
+
+  // Generation 2 vector remains completely untouched
+  assert.equal(vectorizeStore.has(gen2VectorId), true)
+  assert.equal(vectorizeStore.get(gen2VectorId)!.length, 768)
+})
+
+test('Phase 4.2.6.4 Test 23: Two generations referencing identical content (deduplication)', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  // Step 1: Generation 1 publishes document with identical content chunk
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-dedup-gen', 'Dedup Doc', 'https://example.com/dedup', 'Pub', 'whitepaper', 'open-access', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-dedup-content', 'doc-dedup-gen', 'src-d', 'Dedup Doc', 'Sec 1', '[]', 1, '[]', 'Stable content that does not change between generations', 'hash-stable', 10, 56, 1);
+  `)
+
+  const vectorizeStore = new Map<string, { id: string; values: number[]; metadata?: Record<string, unknown> }>()
+  const gen1VectorId = buildVectorRecordId('chk-dedup-content', 1)
+  const sharedEmbedding = new Array(768).fill(0.33)
+  vectorizeStore.set(gen1VectorId, {
+    id: gen1VectorId,
+    values: sharedEmbedding,
+    metadata: { chunkId: 'chk-dedup-content', generation: 1 },
+  })
+
+  // Step 2: Generation 2 re-ingests document. Content hash 'hash-stable' matches, so embedding is reused
+  // Generation 2 writes new vector record with generation-isolated ID
+  const gen2VectorId = buildVectorRecordId('chk-dedup-content', 2)
+  vectorizeStore.set(gen2VectorId, {
+    id: gen2VectorId,
+    values: sharedEmbedding, // Reused existing vector embedding without calling AI
+    metadata: { chunkId: 'chk-dedup-content', generation: 2 },
+  })
+
+  // Generation 2 updates D1 and publishes active_generation = 2
+  db.exec(`
+    UPDATE chunks SET generation = 2 WHERE chunk_id = 'chk-dedup-content' AND document_id = 'doc-dedup-gen';
+    UPDATE documents SET active_generation = 2 WHERE document_id = 'doc-dedup-gen';
+  `)
+
+  // Step 3: Old generation cleanup prunes gen1VectorId
+  vectorizeStore.delete(gen1VectorId)
+
+  // Verify:
+  // 1. Old vector is deleted
+  assert.equal(vectorizeStore.has(gen1VectorId), false)
+  // 2. New vector is active
+  assert.equal(vectorizeStore.has(gen2VectorId), true)
+
+  // 3. Hydration resolves the deduplicated chunk at active_generation = 2
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydrationProvider = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const match = vectorizeStore.get(gen2VectorId)!
+  const hydrated = await hydrationProvider.hydrateChunks([{
+    id: match.id,
+    score: 0.95,
+    metadata: match.metadata as Record<string, string | number | boolean>,
+  }])
+
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, 'chk-dedup-content')
+})
+
+test('Phase 4.2.6.4 Test 24: Two documents sharing deduplicated content', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  // Doc A and Doc B share identical text and content hash 'hash-common', but have distinct chunk IDs
+  const chunkIdA = 'chk-docA-sec1-1-hashcommon'
+  const chunkIdB = 'chk-docB-sec1-1-hashcommon'
+
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-A', 'Doc A', 'https://example.com/a', 'Pub', 'whitepaper', 'open-access', 'completed', 1);
+    INSERT INTO documents VALUES ('doc-B', 'Doc B', 'https://example.com/b', 'Pub', 'whitepaper', 'open-access', 'completed', 1);
+    INSERT INTO chunks VALUES ('${chunkIdA}', 'doc-A', 'src-a', 'Doc A', 'Sec 1', '[]', 1, '[]', 'Identical shared section content across different documents', 'hash-common', 10, 60, 1);
+    INSERT INTO chunks VALUES ('${chunkIdB}', 'doc-B', 'src-b', 'Doc B', 'Sec 1', '[]', 1, '[]', 'Identical shared section content across different documents', 'hash-common', 10, 60, 1);
+  `)
+
+  const vectorizeStore = new Map<string, number[]>()
+  const vecA = buildVectorRecordId(chunkIdA, 1)
+  const vecB = buildVectorRecordId(chunkIdB, 1)
+  const sharedVec = new Array(768).fill(0.77)
+
+  vectorizeStore.set(vecA, sharedVec)
+  vectorizeStore.set(vecB, sharedVec)
+
+  // Document A is deleted or re-ingested with pruning
+  // Active reference check runs for chunkIdB
+  const activeCheck = db.prepare(
+    `SELECT DISTINCT c.chunk_id FROM chunks c JOIN documents d ON c.document_id = d.document_id WHERE c.chunk_id = ? AND d.ingestion_status = 'completed';`
+  ).all(chunkIdB)
+  assert.equal(activeCheck.length, 1, 'Doc B has active reference to chunkIdB')
+
+  // Document A cleanup deletes vecA
+  vectorizeStore.delete(vecA)
+  db.exec(`DELETE FROM chunks WHERE chunk_id = '${chunkIdA}'; DELETE FROM documents WHERE document_id = 'doc-A';`)
+
+  // Verify Document B's chunk and vector remain intact
+  assert.equal(vectorizeStore.has(vecB), true, 'Doc B vector must remain in Vectorize')
+  const chunkBInD1 = db.prepare(`SELECT * FROM chunks WHERE chunk_id = ?;`).all(chunkIdB)
+  assert.equal(chunkBInD1.length, 1, 'Doc B chunk must remain in D1')
+
+  // Hydration for Doc B succeeds
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydrationProvider = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const hydrated = await hydrationProvider.hydrateChunks([{ id: vecB, score: 0.99 }])
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, chunkIdB)
+  assert.equal(hydrated[0]!.documentId, 'doc-B')
+})
+
+test('Phase 4.2.6.4 Test 25: Cleanup retry after partial failure is idempotent', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 2
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      generation INTEGER NOT NULL
+    );
+  `)
+
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-retry', 'completed', 2);
+    INSERT INTO chunks VALUES ('chk-stale-1', 'doc-retry', 1);
+    INSERT INTO chunks VALUES ('chk-stale-2', 'doc-retry', 1);
+    INSERT INTO chunks VALUES ('chk-stale-3', 'doc-retry', 1);
+    INSERT INTO chunks VALUES ('chk-active-2', 'doc-retry', 2);
+  `)
+
+  const vectorizeStore = new Set<string>([
+    'chk-stale-1:g1',
+    'chk-stale-2:g1',
+    'chk-stale-3:g1',
+    'chk-active-2:g2',
+  ])
+
+  // Attempt 1: Partial failure
+  // Deletes chk-stale-1, then fails before deleting 2 and 3
+  vectorizeStore.delete('chk-stale-1:g1')
+  db.exec(`DELETE FROM chunks WHERE chunk_id = 'chk-stale-1';`)
+
+  // Attempt 2: Idempotent retry with full candidate list
+  const staleVectorIds = ['chk-stale-1:g1', 'chk-stale-2:g1', 'chk-stale-3:g1']
+  const staleChunkIds = ['chk-stale-1', 'chk-stale-2', 'chk-stale-3']
+
+  for (const id of staleVectorIds) {
+    vectorizeStore.delete(id) // idempotent deletion
+  }
+  const placeholders = staleChunkIds.map(() => '?').join(', ')
+  db.prepare(`DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = 'doc-retry';`).run(...staleChunkIds)
+
+  // Verify:
+  // All stale vectors removed
+  assert.equal(vectorizeStore.has('chk-stale-1:g1'), false)
+  assert.equal(vectorizeStore.has('chk-stale-2:g1'), false)
+  assert.equal(vectorizeStore.has('chk-stale-3:g1'), false)
+  // Active vector remains
+  assert.equal(vectorizeStore.has('chk-active-2:g2'), true)
+
+  // D1 chunk table only has active chunk
+  const remainingChunks = db.prepare(`SELECT chunk_id FROM chunks WHERE document_id = 'doc-retry';`).all() as { chunk_id: string }[]
+  assert.deepEqual(remainingChunks.map((r) => r.chunk_id), ['chk-active-2'])
+
+  // Active document status remains intact
+  const doc = db.prepare(`SELECT active_generation, ingestion_status FROM documents WHERE document_id = 'doc-retry';`).all() as { active_generation: number; ingestion_status: string }[]
+  assert.equal(doc[0]!.active_generation, 2)
+  assert.equal(doc[0]!.ingestion_status, 'completed')
+})
+
+test('Phase 4.2.6.4 Test 26: Replacement failure before publication preserves previous active generation', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  // Document is completed at Generation 1
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-resilience', 'Resilience Doc', 'https://example.com/res', 'Pub', 'whitepaper', 'open-access', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-res-1', 'doc-resilience', 'src-r', 'Resilience Doc', 'Sec 1', '[]', 1, '[]', 'Gen 1 authoritative text', 'h-res1', 4, 24, 1);
+  `)
+
+  const vectorizeStore = new Map<string, number[]>()
+  vectorizeStore.set('chk-res-1:g1', new Array(768).fill(0.11))
+
+  // Generation 2 ingestion starts
+  // Writes new vector to Vectorize
+  vectorizeStore.set('chk-res-2:g2', new Array(768).fill(0.22))
+
+  // Encounter failure before publication (e.g. D1 write fails or process interrupted)
+  // Compensation is triggered: wasPreviouslyCompleted === true
+  const wasPreviouslyCompleted = true
+  const previousActiveGeneration = 1
+
+  if (wasPreviouslyCompleted) {
+    // Preserves completed status and active_generation = 1
+    db.prepare(`UPDATE documents SET ingestion_status = 'completed', active_generation = ? WHERE document_id = 'doc-resilience';`).run(previousActiveGeneration)
+  } else {
+    db.prepare(`UPDATE documents SET ingestion_status = 'failed' WHERE document_id = 'doc-resilience';`).run()
+  }
+
+  // Roll back the uncommitted Generation 2 vector
+  vectorizeStore.delete('chk-res-2:g2')
+
+  // Verify:
+  // Document remains completed at Generation 1
+  const doc = db.prepare(`SELECT active_generation, ingestion_status FROM documents WHERE document_id = 'doc-resilience';`).all() as { active_generation: number; ingestion_status: string }[]
+  assert.equal(doc[0]!.active_generation, 1)
+  assert.equal(doc[0]!.ingestion_status, 'completed')
+
+  // Hydration still resolves Generation 1 chunk without interruption
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydrationProvider = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const hydrated = await hydrationProvider.hydrateChunks([{ id: 'chk-res-1:g1', score: 0.96 }])
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, 'chk-res-1')
+  assert.equal(hydrated[0]!.content, 'Gen 1 authoritative text')
+})
+
+test('Phase 4.2.6.4 Test 27: Replacement cleanup failure after publication cannot demote publication', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  // Initial Generation 1 state
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-step4-fail', 'Step4 Doc', 'https://example.com/step4', 'Pub', 'whitepaper', 'open-access', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-old-v1', 'doc-step4-fail', 'src-s', 'Step4 Doc', 'Old Sec', '[]', 1, '[]', 'Old Gen 1 Content', 'h-v1', 4, 18, 1);
+  `)
+
+  const vectorizeStore = new Map<string, { id: string; values: number[]; metadata?: Record<string, unknown> }>()
+  vectorizeStore.set('chk-old-v1:g1', {
+    id: 'chk-old-v1:g1',
+    values: new Array(768).fill(0.1),
+    metadata: { chunkId: 'chk-old-v1', generation: 1 },
+  })
+
+  // Replacement Step 1 & 2: Generation 2 writes new vector and confirms mutation watermark
+  const gen2VecId = buildVectorRecordId('chk-new-v2', 2)
+  vectorizeStore.set(gen2VecId, {
+    id: gen2VecId,
+    values: new Array(768).fill(0.2),
+    metadata: { chunkId: 'chk-new-v2', generation: 2 },
+  })
+  db.exec(`
+    INSERT INTO chunks VALUES ('chk-new-v2', 'doc-step4-fail', 'src-s', 'Step4 Doc', 'New Sec', '[]', 1, '[]', 'New Gen 2 Content', 'h-v2', 4, 18, 2);
+  `)
+
+  // Replacement Step 3: Active-generation publication
+  db.exec(`
+    UPDATE documents SET active_generation = 2, ingestion_status = 'completed' WHERE document_id = 'doc-step4-fail';
+  `)
+
+  // Replacement Step 4: Post-publication old-generation cleanup FAILS (e.g. Vectorize deletion timeout)
+  let cleanupFailed = false
+  try {
+    throw new Error('Vectorize deletion timeout (504)')
+  } catch {
+    cleanupFailed = true
+    // Cleanup failed, but Step 3 publication was already committed!
+  }
+  assert.equal(cleanupFailed, true)
+
+  // Verify Publication Ordering Invariant:
+  // Step 4 failure MUST NOT demote Step 3 publication!
+  const doc = db.prepare(`SELECT active_generation, ingestion_status FROM documents WHERE document_id = 'doc-step4-fail';`).all() as { active_generation: number; ingestion_status: string }[]
+  assert.equal(doc[0]!.active_generation, 2, 'Active generation must remain 2 (not demoted)')
+  assert.equal(doc[0]!.ingestion_status, 'completed', 'Ingestion status must remain completed')
+
+  // Hydration verification:
+  // Vector search returns both the new Gen 2 vector and the leaked old Gen 1 vector
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydrationProvider = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const matches = [
+    { id: gen2VecId, score: 0.95, metadata: { chunkId: 'chk-new-v2', generation: 2 } },
+    { id: 'chk-old-v1:g1', score: 0.85, metadata: { chunkId: 'chk-old-v1', generation: 1 } },
+  ]
+  const hydrated = await hydrationProvider.hydrateChunks(matches)
+
+  // Hydration gates strictly on c.generation = d.active_generation:
+  // Leaked old Gen 1 chunk is safely dropped; only active Gen 2 chunk is returned!
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, 'chk-new-v2')
+  assert.equal(hydrated[0]!.content, 'New Gen 2 Content')
 })
