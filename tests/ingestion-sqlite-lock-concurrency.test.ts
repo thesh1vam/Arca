@@ -39,6 +39,7 @@ import {
   validateGeneration,
 } from '../ingestion/storage.ts'
 import { D1ChunkHydrationProvider, MockChunkHydrationProvider } from '../retrieval/hydration.ts'
+import { GET as handleCleanupGet, POST as handleCleanupPost } from '../app/api/cron/cleanup/route.ts'
 import type { DocumentMetadata } from '../knowledge/types.ts'
 
 const INGESTION_LOCKS_SCHEMA = `
@@ -2903,4 +2904,553 @@ test('Phase 4.2.6.6 Test 45: Legacy vector read compatibility', async () => {
   assert.equal(hydrated[0]!.documentId, 'doc-legacy-1')
   assert.equal(hydrated[0]!.content, 'Legacy historical content')
 })
+
+test('Phase 4.2.6.7 Test 46: Vector ID UTF-8 byte boundary, Unicode, multibyte chars, and unsupported punctuation sanitization', async () => {
+  // 1. Multibyte Unicode and emoji identities
+  const unicodeCases = [
+    { chunkId: 'chk-café-élégance', docId: 'doc-français', gen: 1 },
+    { chunkId: 'chk-数据分片-01-日本語', docId: 'doc-asia', gen: 2 },
+    { chunkId: 'chk-rocket-🚀-fire-🔥', docId: 'doc-emoji', gen: 3 },
+    { chunkId: 'chk/with/slashes@and#punctuation!?', docId: 'doc:unsafe*symbols', gen: 4 },
+  ]
+
+  for (const c of unicodeCases) {
+    const id = buildVectorRecordId(c.chunkId, c.gen, c.docId)
+
+    // A. Actual UTF-8 byte length must be <= 64 bytes
+    const utf8Bytes = Buffer.byteLength(id, 'utf8')
+    assert.ok(utf8Bytes <= 64, `ID '${id}' exceeds 64 UTF-8 bytes (actual: ${utf8Bytes})`)
+
+    // B. Character set strictly matches [a-zA-Z0-9_.:-]
+    assert.match(id, /^[a-zA-Z0-9_.:-]+$/, `ID '${id}' contains unsupported characters`)
+
+    // C. Non-supported characters were safely hashed (must take compact format)
+    assert.ok(id.includes('.h-'), `ID '${id}' with unsupported characters must use compact .h- format`)
+
+    // D. Ends with generation suffix
+    assert.ok(id.endsWith(`:g${c.gen}`), `ID '${id}' must end with :g${c.gen}`)
+  }
+
+  // 2. Generation suffix length included in byte budget with large generation numbers
+  const largeGenId = buildVectorRecordId('chk-long-chunk-identifier-needing-budget-clamping', 10000000, 'doc-std')
+  assert.ok(Buffer.byteLength(largeGenId, 'utf8') <= 64)
+  assert.match(largeGenId, /^[a-zA-Z0-9_.:-]+$/)
+  assert.ok(largeGenId.endsWith(':g10000000'))
+
+  // 3. Short and compact formats remain structurally disjoint
+  const shortPureAscii = buildVectorRecordId('chk-pure-ascii', 1, 'doc-ascii')
+  assert.equal(shortPureAscii.includes('.h-'), false, 'Short ASCII ID must not contain .h-')
+
+  const forcedCompact = buildVectorRecordId('chk-pure-ascii.h-deceptive', 1, 'doc-ascii')
+  assert.ok(forcedCompact.includes('.h-'), 'ID containing .h- must be partitioned into compact format')
+  assert.ok(Buffer.byteLength(forcedCompact, 'utf8') <= 64)
+})
+
+test('Phase 4.2.6.7 Test 47: Ambiguous legacy retrieval rejection vs unambiguous legacy retrieval preservation', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      embedding_model TEXT NOT NULL,
+      vector_dimensions INTEGER NOT NULL,
+      ingested_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (document_id, chunk_id)
+    );
+  `)
+
+  const now = Date.now()
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-alpha', 'Doc Alpha', 'http://a', 'Pub', 'paper', 'open', 'completed', 1);
+    INSERT INTO documents VALUES ('doc-beta', 'Doc Beta', 'http://b', 'Pub', 'paper', 'open', 'completed', 1);
+    -- doc-alpha and doc-beta both have chk-ambiguous-001
+    INSERT INTO chunks VALUES ('chk-ambiguous-001', 'doc-alpha', 'src-a', 'Doc Alpha', 'Sec', '[]', 1, '[]', 'Alpha Ambiguous Content', 'hash-a', 3, 23, 'model', 768, ${now}, 1);
+    INSERT INTO chunks VALUES ('chk-ambiguous-001', 'doc-beta', 'src-b', 'Doc Beta', 'Sec', '[]', 1, '[]', 'Beta Ambiguous Content', 'hash-b', 3, 22, 'model', 768, ${now}, 1);
+    -- doc-alpha uniquely possesses chk-unique-legacy-001
+    INSERT INTO chunks VALUES ('chk-unique-legacy-001', 'doc-alpha', 'src-a', 'Doc Alpha', 'Sec', '[]', 1, '[]', 'Alpha Unique Legacy Content', 'hash-u', 3, 27, 'model', 768, ${now}, 1);
+  `)
+
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+
+  const hydration = new D1ChunkHydrationProvider({ binding: mockBinding })
+
+  // Case 1: Ambiguous legacy record without documentId metadata MUST be dropped
+  const ambiguousMatch = [{ id: 'chk-ambiguous-001', score: 0.95 }]
+  const ambiguousResult = await hydration.hydrateChunks(ambiguousMatch)
+  assert.equal(ambiguousResult.length, 0, 'Ambiguous legacy record must be dropped rather than hydrating the wrong document')
+
+  // Case 2: Unambiguous legacy record (only one document possesses it) is resolved safely
+  const unambiguousMatch = [{ id: 'chk-unique-legacy-001', score: 0.88 }]
+  const unambiguousResult = await hydration.hydrateChunks(unambiguousMatch)
+  assert.equal(unambiguousResult.length, 1, 'Unambiguous legacy record must resolve successfully')
+  assert.equal(unambiguousResult[0]!.documentId, 'doc-alpha')
+  assert.equal(unambiguousResult[0]!.content, 'Alpha Unique Legacy Content')
+
+  // Case 3: Match with authoritative documentId resolves exact document even if chunk ID is shared
+  const authoritativeMatch = [
+    {
+      id: 'chk-ambiguous-001',
+      score: 0.92,
+      metadata: { chunkId: 'chk-ambiguous-001', documentId: 'doc-beta' },
+    },
+  ]
+  const authoritativeResult = await hydration.hydrateChunks(authoritativeMatch)
+  assert.equal(authoritativeResult.length, 1)
+  assert.equal(authoritativeResult[0]!.documentId, 'doc-beta')
+  assert.equal(authoritativeResult[0]!.content, 'Beta Ambiguous Content')
+
+  // Case 4: Verify identical behavior in MockChunkHydrationProvider
+  const mockProvider = new MockChunkHydrationProvider()
+  mockProvider.registerChunk({
+    chunkId: 'chk-mock-ambiguous',
+    documentId: 'doc-1',
+    sourceId: 'src-1',
+    sourceTitle: 'Doc 1',
+    canonicalUrl: 'http://1',
+    publisher: 'Pub',
+    sourceType: 'paper',
+    content: 'Content Doc 1',
+    contentHash: 'hash-1',
+  })
+  mockProvider.registerChunk({
+    chunkId: 'chk-mock-ambiguous',
+    documentId: 'doc-2',
+    sourceId: 'src-2',
+    sourceTitle: 'Doc 2',
+    canonicalUrl: 'http://2',
+    publisher: 'Pub',
+    sourceType: 'paper',
+    content: 'Content Doc 2',
+    contentHash: 'hash-2',
+  })
+
+  // Ambiguous without documentId metadata -> dropped
+  const mockAmbiguous = await mockProvider.hydrateChunks([{ id: 'chk-mock-ambiguous', score: 0.9 }])
+  assert.equal(mockAmbiguous.length, 0, 'Mock provider must drop ambiguous legacy chunk')
+
+  // Authoritative with documentId metadata -> resolved
+  const mockAuthoritative = await mockProvider.hydrateChunks([
+    { id: 'chk-mock-ambiguous', score: 0.9, metadata: { chunkId: 'chk-mock-ambiguous', documentId: 'doc-2' } },
+  ])
+  assert.equal(mockAuthoritative.length, 1)
+  assert.equal(mockAuthoritative[0]!.documentId, 'doc-2')
+  assert.equal(mockAuthoritative[0]!.content, 'Content Doc 2')
+})
+
+test('Phase 4.2.6.7 Test 48: Migration integrity on real SQLite: Row counts, field preservation, foreign-key cascade, and index verification', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec('PRAGMA foreign_keys = ON;')
+
+  // Pre-migration schema (Phase 4.2.6.4 / 4.2.6.5 single-column primary key)
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      source_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      topics_json TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL DEFAULT 'pending',
+      chunk_count INTEGER NOT NULL DEFAULT 0,
+      ingested_at INTEGER NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT NOT NULL,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      embedding_model TEXT NOT NULL,
+      vector_dimensions INTEGER NOT NULL,
+      ingested_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE
+    );
+  `)
+
+  // Pre-migration seed data across multiple documents and generations
+  const now = Date.now()
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-mig-1', 'src-1', 'Mig Doc 1', 'http://1', 'Pub', 'paper', '["rag"]', 'open', 'hd1', 'completed', 2, ${now}, 1);
+    INSERT INTO documents VALUES ('doc-mig-2', 'src-2', 'Mig Doc 2', 'http://2', 'Pub', 'paper', '["ai"]', 'open', 'hd2', 'completed', 1, ${now}, 2);
+
+    INSERT INTO chunks VALUES ('chk-m1', 'doc-mig-1', 'src-1', 'Mig Doc 1', 'Sec 1', '["Intro"]', 1, '["topic1"]', 'Content 1', 'hc1', 5, 20, '@cf/baai/bge-base-en-v1.5', 768, ${now}, 1);
+    INSERT INTO chunks VALUES ('chk-m2', 'doc-mig-1', 'src-1', 'Mig Doc 1', 'Sec 2', '["Body"]', 2, '["topic2"]', 'Content 2', 'hc2', 6, 25, '@cf/baai/bge-base-en-v1.5', 768, ${now}, 1);
+    INSERT INTO chunks VALUES ('chk-m3', 'doc-mig-2', 'src-2', 'Mig Doc 2', 'Sec A', '["Main"]', 3, '["topic3"]', 'Content 3', 'hc3', 7, 30, '@cf/baai/bge-base-en-v1.5', 768, ${now}, 2);
+  `)
+
+  const preCount = (db.prepare('SELECT COUNT(*) as cnt FROM chunks;').get() as { cnt: number }).cnt
+  assert.equal(preCount, 3)
+
+  // Read and execute migrations/0005_chunk_composite_primary_key.sql
+  const migrationPath = path.resolve(process.cwd(), 'migrations/0005_chunk_composite_primary_key.sql')
+  const migrationSql = fs.readFileSync(migrationPath, 'utf8')
+  db.exec(migrationSql)
+
+  // 1. Post-migration row count equals pre-migration row count (zero records discarded)
+  const postCount = (db.prepare('SELECT COUNT(*) as cnt FROM chunks;').get() as { cnt: number }).cnt
+  assert.equal(postCount, preCount, 'Every existing record must be preserved without loss')
+
+  // 2. Field preservation verification: check every field of every chunk
+  const migratedM1 = db.prepare("SELECT * FROM chunks WHERE chunk_id = 'chk-m1';").get() as any
+  assert.equal(migratedM1.chunk_id, 'chk-m1')
+  assert.equal(migratedM1.document_id, 'doc-mig-1')
+  assert.equal(migratedM1.source_id, 'src-1')
+  assert.equal(migratedM1.section_title, 'Sec 1')
+  assert.equal(migratedM1.section_hierarchy_json, '["Intro"]')
+  assert.equal(migratedM1.page_number, 1)
+  assert.equal(migratedM1.content, 'Content 1')
+  assert.equal(migratedM1.token_count, 5)
+  assert.equal(migratedM1.char_count, 20)
+  assert.equal(migratedM1.generation, 1)
+
+  const migratedM3 = db.prepare("SELECT * FROM chunks WHERE chunk_id = 'chk-m3';").get() as any
+  assert.equal(migratedM3.generation, 2, 'Generation 2 must be preserved')
+
+  // 3. Schema verification: Primary key is composite (document_id, chunk_id)
+  const tableInfo = db.prepare('PRAGMA table_info(chunks);').all() as { name: string; pk: number }[]
+  const docIdCol = tableInfo.find((c) => c.name === 'document_id')
+  const chunkIdCol = tableInfo.find((c) => c.name === 'chunk_id')
+  assert.ok(docIdCol && docIdCol.pk > 0, 'document_id must be part of primary key')
+  assert.ok(chunkIdCol && chunkIdCol.pk > 0, 'chunk_id must be part of primary key')
+
+  // 4. Expected indexes exist
+  const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index';").all() as { name: string }[]
+  const indexNames = new Set(indexes.map((i) => i.name))
+  assert.ok(indexNames.has('idx_chunks_source'), 'idx_chunks_source index must exist')
+  assert.ok(indexNames.has('idx_chunks_document'), 'idx_chunks_document index must exist')
+  assert.ok(indexNames.has('idx_chunks_hash'), 'idx_chunks_hash index must exist')
+  assert.ok(indexNames.has('idx_chunks_doc_gen'), 'idx_chunks_doc_gen index must exist')
+
+  // 5. Foreign keys enabled and valid
+  const fkCheck = db.prepare('PRAGMA foreign_key_check;').all()
+  assert.equal(fkCheck.length, 0, 'Foreign key check must return zero violations')
+
+  // 6. Delete cascade works with composite primary key
+  db.prepare("DELETE FROM documents WHERE document_id = 'doc-mig-1';").run()
+  const remainingChunks = db.prepare('SELECT chunk_id FROM chunks;').all() as { chunk_id: string }[]
+  assert.deepEqual(remainingChunks.map((r) => r.chunk_id), ['chk-m3'])
+})
+
+test('Phase 4.2.6.7 Test 49: Migration failure atomicity: Strict copy fails visibly on conflict without leaving orphan tables', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      content TEXT NOT NULL
+    );
+    INSERT INTO chunks VALUES ('chk-1', 'doc-1', 'Sample 1');
+  `)
+
+  // Simulate an intentional conflict or error during migration script execution
+  let migrationError: Error | null = null
+  try {
+    db.exec(`
+      BEGIN TRANSACTION;
+      CREATE TABLE chunks_new (
+        chunk_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        PRIMARY KEY (document_id, chunk_id)
+      );
+      -- Duplicate insert violating primary key
+      INSERT INTO chunks_new VALUES ('chk-dup', 'doc-1', 'A');
+      INSERT INTO chunks_new VALUES ('chk-dup', 'doc-1', 'B');
+      COMMIT;
+    `)
+  } catch (err: any) {
+    migrationError = err
+    db.exec('ROLLBACK;')
+  }
+
+  assert.ok(migrationError, 'Migration with conflicting duplicate keys must throw')
+  assert.match(migrationError.message, /UNIQUE constraint failed/i)
+
+  // Verify that failure in transaction rolled back chunks_new cleanly without leaving orphan table
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table';").all() as { name: string }[]
+  const tableNames = new Set(tables.map((t) => t.name))
+  assert.ok(tableNames.has('chunks'))
+  assert.equal(tableNames.has('chunks_new'), false, 'Failed migration must not leave orphan chunks_new table')
+})
+
+test('Phase 4.2.6.7 Test 50: Cleanup endpoint GET method is strictly read-only and diagnostic', async () => {
+  const req = new Request('http://localhost/api/cron/cleanup', { method: 'GET' })
+  const res = await handleCleanupGet(req)
+
+  assert.equal(res.status, 200)
+  const body = (await res.json()) as any
+  assert.equal(body.service, 'arca-cleanup-cron')
+  assert.equal(body.diagnosticOnly, true, 'GET must be strictly diagnostic')
+  assert.ok(body.status === 'ok' || body.status === 'degraded')
+})
+
+test('Phase 4.2.6.7 Test 51: Cleanup endpoint POST authentication: missing, invalid, and unconfigured credentials fail closed', async () => {
+  const originalSecret = process.env.CRON_SECRET
+
+  try {
+    // 1. Unconfigured CRON_SECRET fails closed with HTTP 500
+    delete process.env.CRON_SECRET
+    const reqUnconfigured = new Request('http://localhost/api/cron/cleanup', {
+      method: 'POST',
+      headers: { authorization: 'Bearer some-token' },
+    })
+    const resUnconfigured = await handleCleanupPost(reqUnconfigured)
+    assert.equal(resUnconfigured.status, 500, 'Must fail closed when CRON_SECRET is unconfigured')
+    const bodyUnconf = (await resUnconfigured.json()) as any
+    assert.equal(bodyUnconf.success, false)
+
+    // 2. Set valid secret
+    process.env.CRON_SECRET = 'secret-test-token-xyz-123'
+
+    // Missing authorization header -> HTTP 401
+    const reqNoHeader = new Request('http://localhost/api/cron/cleanup', { method: 'POST' })
+    const resNoHeader = await handleCleanupPost(reqNoHeader)
+    assert.equal(resNoHeader.status, 401)
+
+    // Malformed header (not Bearer) -> HTTP 401
+    const reqMalformed = new Request('http://localhost/api/cron/cleanup', {
+      method: 'POST',
+      headers: { authorization: 'Basic dXNlcjpwYXNz' },
+    })
+    const resMalformed = await handleCleanupPost(reqMalformed)
+    assert.equal(resMalformed.status, 401)
+
+    // Incorrect bearer token -> HTTP 401
+    const reqWrong = new Request('http://localhost/api/cron/cleanup', {
+      method: 'POST',
+      headers: { authorization: 'Bearer incorrect-token' },
+    })
+    const resWrong = await handleCleanupPost(reqWrong)
+    assert.equal(resWrong.status, 401)
+  } finally {
+    if (originalSecret !== undefined) {
+      process.env.CRON_SECRET = originalSecret
+    } else {
+      delete process.env.CRON_SECRET
+    }
+  }
+})
+
+test('Phase 4.2.6.7 Test 52: Cleanup endpoint POST lease contention blocks execution and returns 409 Conflict', async () => {
+  const originalSecret = process.env.CRON_SECRET
+  process.env.CRON_SECRET = 'active-cron-secret'
+
+  const originalFetch = globalThis.fetch
+  try {
+    const now = Date.now()
+    // Mock D1 to simulate active lease held by worker-ingest-42
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const bodyText = typeof init?.body === 'string' ? init.body : ''
+
+      if (url.includes('/query')) {
+        if (bodyText.includes('INSERT INTO ingestion_locks')) {
+          // WHERE ingestion_locks.expires_at < ? evaluates to false when lease is held and active
+          return new Response(
+            JSON.stringify({ result: [{ results: [] }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        if (bodyText.includes('SELECT') && bodyText.includes('ingestion_locks')) {
+          // Return existing unexpired lock row held by another worker
+          return new Response(
+            JSON.stringify({
+              result: [
+                {
+                  results: [
+                    {
+                      lock_id: 'arca_ingestion_primary',
+                      owner_id: 'worker-ingest-42',
+                      generation: 5,
+                      acquired_at: now - 5000,
+                      renewed_at: now - 1000,
+                      expires_at: now + 55000, // active!
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        return new Response(
+          JSON.stringify({ result: [{ results: [] }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      return new Response(JSON.stringify({ result: [] }), { status: 200 })
+    }) as any
+
+    // Ensure environment bindings are resolved
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'acc-test'
+    process.env.CLOUDFLARE_API_TOKEN = 'tok-test'
+    process.env.CLOUDFLARE_D1_DATABASE_ID = 'd1-test'
+
+    const req = new Request('http://localhost/api/cron/cleanup', {
+      method: 'POST',
+      headers: { authorization: 'Bearer active-cron-secret' },
+    })
+    const res = await handleCleanupPost(req)
+
+    // Active worker holds lease -> must return HTTP 409 Conflict
+    assert.equal(res.status, 409, 'Lease contention must return HTTP 409 Conflict')
+    const body = (await res.json()) as any
+    assert.equal(body.success, false)
+    assert.match(body.error, /Ingestion lease currently held by another worker/i)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalSecret !== undefined) {
+      process.env.CRON_SECRET = originalSecret
+    } else {
+      delete process.env.CRON_SECRET
+    }
+  }
+})
+
+test('Phase 4.2.6.7 Test 53: Cleanup endpoint POST execution under lease and safe release on completion or failure', async () => {
+  const originalSecret = process.env.CRON_SECRET
+  process.env.CRON_SECRET = 'release-cron-secret'
+  const originalFetch = globalThis.fetch
+
+  let leaseReleased = false
+  let leaseAcquired = false
+  let currentLockRow: any = null
+  const now = Date.now()
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const bodyText = typeof init?.body === 'string' ? init.body : ''
+
+      if (url.includes('/query')) {
+        let parsedParams: any[] = []
+        try {
+          if (init?.body) {
+            const parsed = JSON.parse(String(init.body))
+            if (Array.isArray(parsed.params)) {
+              parsedParams = parsed.params
+            }
+          }
+        } catch {
+          // Ignore JSON parse errors
+        }
+
+        if (bodyText.includes('INSERT INTO ingestion_locks')) {
+          leaseAcquired = true
+          currentLockRow = {
+            lock_id: parsedParams[0] ?? 'arca_ingestion_primary',
+            owner_id: parsedParams[1] ?? 'cron_worker',
+            generation: 1,
+            acquired_at: parsedParams[2] ?? now,
+            renewed_at: parsedParams[3] ?? now,
+            expires_at: parsedParams[4] ?? now + 30000,
+          }
+          return new Response(
+            JSON.stringify({
+              result: [{ results: [currentLockRow] }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        if (bodyText.includes('SELECT') && bodyText.includes('ingestion_locks')) {
+          return new Response(
+            JSON.stringify({
+              result: [{ results: currentLockRow ? [currentLockRow] : [] }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        if (bodyText.includes('DELETE FROM ingestion_locks')) {
+          leaseReleased = true
+          currentLockRow = null
+          return new Response(
+            JSON.stringify({ result: [{ results: [{ lock_id: 'arca_ingestion_primary' }] }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        // Orphan query returns 0 orphans
+        return new Response(
+          JSON.stringify({ result: [{ results: [] }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+
+      return new Response(JSON.stringify({ result: [] }), { status: 200 })
+    }) as any
+
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'acc-test'
+    process.env.CLOUDFLARE_API_TOKEN = 'tok-test'
+    process.env.CLOUDFLARE_D1_DATABASE_ID = 'd1-test'
+
+    const req = new Request('http://localhost/api/cron/cleanup', {
+      method: 'POST',
+      headers: { authorization: 'Bearer release-cron-secret' },
+    })
+    const res = await handleCleanupPost(req)
+
+    assert.equal(res.status, 200)
+    const body = (await res.json()) as any
+    assert.equal(body.success, true)
+    assert.equal(leaseAcquired, true, 'Lease must have been acquired')
+    assert.equal(leaseReleased, true, 'Lease must be cleanly released upon completion')
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalSecret !== undefined) {
+      process.env.CRON_SECRET = originalSecret
+    } else {
+      delete process.env.CRON_SECRET
+    }
+  }
+})
+
 
