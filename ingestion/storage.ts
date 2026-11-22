@@ -78,6 +78,14 @@ export function validateGeneration(generation: unknown): number {
   return generation
 }
 
+const SAFE_VECTOR_ID_REGEX = /^[a-zA-Z0-9_.:-]+$/
+
+function getUtf8ByteLength(str: string): number {
+  return typeof Buffer !== 'undefined'
+    ? Buffer.byteLength(str, 'utf8')
+    : new TextEncoder().encode(str).length
+}
+
 /**
  * Constructs a deterministic, collision-resistant generation-isolated Vectorize vector ID.
  *
@@ -87,8 +95,10 @@ export function validateGeneration(generation: unknown): number {
  * - Document identity (documentId), if provided, to ensure cross-document uniqueness
  *
  * Guarantees:
- * - Hard limit: <= 64 bytes (UTF-8)
+ * - Hard limit: <= 64 UTF-8 bytes (using byte length, not string length)
  * - Supported character set: [a-zA-Z0-9_.:-]
+ * - Unsupported character safety: Identifiers containing non-supported characters or
+ *   multibyte Unicode are safely hashed into compact format with sanitized prefix.
  * - Collision resistance: Full canonical chunk and document identities participate in
  *   SHA-256 digest when compact IDs are required. Truncating to 128 bits (32 hex characters)
  *   provides extremely high collision resistance (< 10^-20 probability under the birthday
@@ -110,26 +120,34 @@ export function buildVectorRecordId(
   }
 
   const suffix = `:g${generation}`
+  const suffixBytes = getUtf8ByteLength(suffix)
   const fullIdentity = documentId ? `${documentId}:${chunkId}` : chunkId
+  const fullIdentityBytes = getUtf8ByteLength(fullIdentity)
 
-  // Case A: Short format — complete identity + suffix fits within 64 bytes.
+  // Case A: Short format — complete identity + suffix fits within 64 UTF-8 bytes
+  // and contains strictly supported Vectorize characters [a-zA-Z0-9_.:-].
   // To ensure short and compact formats cannot collide, any identity containing
   // the compact marker '.h-' is structurally partitioned into Case B.
   const isCompactSignature = fullIdentity.includes('.h-')
-  if (!isCompactSignature && fullIdentity.length + suffix.length <= 64) {
+  const hasSafeChars = SAFE_VECTOR_ID_REGEX.test(fullIdentity)
+
+  if (hasSafeChars && !isCompactSignature && fullIdentityBytes + suffixBytes <= 64) {
     return `${fullIdentity}${suffix}`
   }
 
   // Case B: Compact format — compute cryptographic SHA-256 of the complete identity.
+  // Full canonical document and chunk identity participates in digest calculation.
   // Truncating to 128 bits (32 hex characters) yields extremely high collision resistance
   // (< 10^-20 probability under the birthday bound for realistic corpus sizes).
   const hash = computeSha256(fullIdentity) // 64 hex characters
-  // Reserve space for separator (3 chars '.h-') + 32-char hex digest + suffix
-  const fixedLen = 3 + 32 + suffix.length
+  // Reserve space for separator (3 bytes '.h-') + 32-char hex digest + suffix bytes
+  const fixedLen = 3 + 32 + suffixBytes
   const maxPrefixLen = Math.max(0, 64 - fixedLen)
-  const prefix = chunkId.slice(0, maxPrefixLen)
 
-  return `${prefix}.h-${hash.slice(0, 32)}${suffix}`
+  // Sanitize prefix to strictly supported characters and clamp to maxPrefixLen
+  const safePrefix = chunkId.replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, maxPrefixLen)
+
+  return `${safePrefix}.h-${hash.slice(0, 32)}${suffix}`
 }
 
 /**
