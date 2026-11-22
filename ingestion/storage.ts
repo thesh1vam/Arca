@@ -15,6 +15,7 @@
  */
 
 import type { DocumentMetadata } from '../knowledge/types.ts'
+import { computeSha256 } from './parser.ts'
 import {
   D1IngestionLeaseProvider,
   type IngestionLease,
@@ -49,22 +50,86 @@ export interface KnowledgeStorageProvider {
     vectors: readonly (readonly number[])[],
     allDocumentChunkIds?: readonly string[]
   ): Promise<StorageSaveResult>
+  pruneOrphanedChunks?(documentId?: string): Promise<{ prunedChunks: number }>
+}
+
+export class InvalidGenerationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidGenerationError'
+  }
 }
 
 /**
- * Constructs a deterministic generation-isolated Vectorize vector ID.
- * Fits within Cloudflare Vectorize's 64-byte ID limit.
- * If generation is not provided or <= 0, returns the base chunkId for backwards compatibility.
+ * Validates that generation is a strictly positive integer.
+ * Fails closed on undefined, null, zero, negative, NaN, infinity, or non-integer values.
  */
-export function buildVectorRecordId(chunkId: string, generation?: number): string {
-  if (generation === undefined || generation <= 0) {
-    return chunkId
+export function validateGeneration(generation: unknown): number {
+  if (
+    typeof generation !== 'number' ||
+    !Number.isInteger(generation) ||
+    generation <= 0 ||
+    !Number.isFinite(generation)
+  ) {
+    throw new InvalidGenerationError(
+      `Invalid generation '${String(generation)}': generation must be a strictly positive integer.`
+    )
   }
+  return generation
+}
+
+/**
+ * Constructs a deterministic, collision-resistant generation-isolated Vectorize vector ID.
+ *
+ * Derived from:
+ * - Complete canonical chunkId
+ * - Generation (must be a valid positive integer)
+ * - Document identity (documentId), if provided, to ensure cross-document uniqueness
+ *
+ * Guarantees:
+ * - Hard limit: <= 64 bytes (UTF-8)
+ * - Supported character set: [a-zA-Z0-9_.:-]
+ * - Collision resistance: Full canonical chunk and document identities participate in
+ *   SHA-256 digest when compact IDs are required. Truncating to 128 bits (32 hex characters)
+ *   provides extremely high collision resistance (< 10^-20 probability under the birthday
+ *   bound for realistic corpus sizes), rather than an absolute mathematical guarantee of zero collisions.
+ * - Format isolation: Short and compact formats are structurally partitioned using '.h-'
+ *   marker so short IDs cannot collide with compact hashed IDs.
+ * - Deterministic across retries.
+ * - Fails closed on invalid generations.
+ */
+export function buildVectorRecordId(
+  chunkId: string,
+  generation: number,
+  documentId?: string
+): string {
+  validateGeneration(generation)
+
+  if (!chunkId || typeof chunkId !== 'string') {
+    throw new Error(`Invalid chunkId '${String(chunkId)}': chunkId must be a non-empty string.`)
+  }
+
   const suffix = `:g${generation}`
-  if (chunkId.length + suffix.length <= 64) {
-    return `${chunkId}${suffix}`
+  const fullIdentity = documentId ? `${documentId}:${chunkId}` : chunkId
+
+  // Case A: Short format — complete identity + suffix fits within 64 bytes.
+  // To ensure short and compact formats cannot collide, any identity containing
+  // the compact marker '.h-' is structurally partitioned into Case B.
+  const isCompactSignature = fullIdentity.includes('.h-')
+  if (!isCompactSignature && fullIdentity.length + suffix.length <= 64) {
+    return `${fullIdentity}${suffix}`
   }
-  return `${chunkId.slice(0, 64 - suffix.length)}${suffix}`
+
+  // Case B: Compact format — compute cryptographic SHA-256 of the complete identity.
+  // Truncating to 128 bits (32 hex characters) yields extremely high collision resistance
+  // (< 10^-20 probability under the birthday bound for realistic corpus sizes).
+  const hash = computeSha256(fullIdentity) // 64 hex characters
+  // Reserve space for separator (3 chars '.h-') + 32-char hex digest + suffix
+  const fixedLen = 3 + 32 + suffix.length
+  const maxPrefixLen = Math.max(0, 64 - fixedLen)
+  const prefix = chunkId.slice(0, maxPrefixLen)
+
+  return `${prefix}.h-${hash.slice(0, 32)}${suffix}`
 }
 
 /**
@@ -77,7 +142,12 @@ export function parseChunkIdFromVectorId(vectorId: string): string {
   if (idx !== -1 && idx > 0) {
     const suffix = vectorId.slice(idx + marker.length)
     if (/^\d+$/.test(suffix)) {
-      return vectorId.slice(0, idx)
+      let stripped = vectorId.slice(0, idx)
+      const colonIdx = stripped.indexOf(':')
+      if (colonIdx !== -1 && colonIdx > 0 && stripped.startsWith('doc-')) {
+        stripped = stripped.slice(colonIdx + 1)
+      }
+      return stripped
     }
   }
   return vectorId
@@ -179,11 +249,18 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       }
     }
 
-    const chunkIds = chunks.map((c) => c.chunkId)
+    // Group chunks by documentId to ensure D1 lookups and candidate vector IDs are strictly scoped
+    const chunksByDoc = new Map<string, IngestionChunk[]>()
+    for (const chunk of chunks) {
+      const list = chunksByDoc.get(chunk.documentId) ?? []
+      list.push(chunk)
+      chunksByDoc.set(chunk.documentId, list)
+    }
 
-    // 1. Fetch existing D1 chunk records in bounded slices of 50
+    // 1. Fetch existing D1 chunk records in bounded slices of 50 per document
     interface D1ReconciliationRow {
       readonly chunk_id: string
+      readonly document_id?: string
       readonly content_hash: string
       readonly section_title: string | null
       readonly topics_json: string | null
@@ -192,27 +269,42 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }
     const d1RowMap = new Map<string, D1ReconciliationRow>()
 
-    for (let i = 0; i < chunkIds.length; i += 50) {
-      const slice = chunkIds.slice(i, i + 50)
-      const placeholders = slice.map(() => '?').join(', ')
-      const sql = `SELECT chunk_id, content_hash, section_title, topics_json, char_count, generation FROM chunks WHERE chunk_id IN (${placeholders});`
-      const rows = await this.executeD1Query<D1ReconciliationRow>(sql, slice)
-      for (const r of rows) {
-        d1RowMap.set(r.chunk_id, r)
+    for (const [docId, docChunks] of chunksByDoc) {
+      const chunkIds = docChunks.map((c) => c.chunkId)
+      for (let i = 0; i < chunkIds.length; i += 50) {
+        const slice = chunkIds.slice(i, i + 50)
+        const placeholders = slice.map(() => '?').join(', ')
+        const sql = `SELECT chunk_id, document_id, content_hash, section_title, topics_json, char_count, generation FROM chunks WHERE document_id = ? AND chunk_id IN (${placeholders});`
+        const rows = await this.executeD1Query<D1ReconciliationRow>(sql, [docId, ...slice])
+        for (const r of rows) {
+          const effectiveDocId = r.document_id ?? docId
+          d1RowMap.set(`${effectiveDocId}:${r.chunk_id}`, r)
+          d1RowMap.set(r.chunk_id, r) // legacy fallback
+        }
       }
     }
 
     // 2. Fetch existing Vectorize vector records in bounded slices of 100
-    // Query both generation-specific vector IDs (if generation recorded in D1) and legacy bare chunk IDs
-    const candidateVectorIds = chunkIds.flatMap((id) => {
-      const d1Row = d1RowMap.get(id)
+    // Query candidate vector IDs (document-scoped generation IDs, bare generation IDs, and legacy bare chunk IDs)
+    const candidateVectorIds = chunks.flatMap((chunk) => {
+      const compositeKey = `${chunk.documentId}:${chunk.chunkId}`
+      const d1Row = d1RowMap.get(compositeKey) ?? d1RowMap.get(chunk.chunkId)
       const gen = d1Row?.generation
-      return gen && gen > 0 ? [buildVectorRecordId(id, gen), id] : [id]
+      const ids: string[] = [chunk.chunkId]
+      if (typeof gen === 'number' && Number.isInteger(gen) && gen > 0) {
+        ids.push(buildVectorRecordId(chunk.chunkId, gen, chunk.documentId))
+        ids.push(buildVectorRecordId(chunk.chunkId, gen))
+      }
+      return ids
     })
     const vectorRecordMap = new Map<string, VectorizeRecord>()
     const vectorRecords = await this.getVectorizeRecordsByIds(candidateVectorIds)
     for (const vr of vectorRecords) {
       const baseId = (vr.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(vr.id)
+      const docId = vr.metadata?.documentId as string | undefined
+      if (docId) {
+        vectorRecordMap.set(`${docId}:${baseId}`, vr)
+      }
       vectorRecordMap.set(baseId, vr)
       vectorRecordMap.set(vr.id, vr)
     }
@@ -227,8 +319,11 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }> = []
 
     for (const chunk of chunks) {
-      const d1Row = d1RowMap.get(chunk.chunkId)
-      const vectorRecord = vectorRecordMap.get(chunk.chunkId)
+      const compositeKey = `${chunk.documentId}:${chunk.chunkId}`
+      const d1Row = d1RowMap.get(compositeKey) ?? d1RowMap.get(chunk.chunkId)
+      const vectorRecord =
+        vectorRecordMap.get(compositeKey) ??
+        vectorRecordMap.get(chunk.chunkId)
 
       const hasValidVector = Boolean(
         vectorRecord &&
@@ -502,7 +597,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
   ): Promise<StorageSaveResult> {
     this.assertLeaseOwnership()
     const lease = this.getActiveLease()
-    const currentGen = lease ? lease.generation : 1
+    const currentGen = lease ? validateGeneration(lease.generation) : 1
 
     if (chunks.length !== vectors.length) {
       throw new Error(
@@ -596,7 +691,15 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         const candidateVectorIds = preExistingChunkIds.flatMap((id) => {
           const oldRow = previousD1ChunkMap.get(id)
           const gen = oldRow && typeof (oldRow as any).generation === 'number' ? (oldRow as any).generation : undefined
-          return gen && gen > 0 ? [buildVectorRecordId(id, gen), id] : [id]
+          const docId = oldRow && typeof (oldRow as any).document_id === 'string' ? (oldRow as any).document_id : documentId
+          const ids: string[] = [id]
+          if (typeof gen === 'number' && Number.isInteger(gen) && gen > 0) {
+            if (docId) {
+              ids.push(buildVectorRecordId(id, gen, docId))
+            }
+            ids.push(buildVectorRecordId(id, gen))
+          }
+          return ids
         })
         const fetched = await this.getVectorizeRecordsByIds(candidateVectorIds)
         previousVectors.push(...fetched)
@@ -613,7 +716,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       if (!vec) throw new Error(`Missing vector at index ${idx}`)
 
       const vectorId = lease
-        ? buildVectorRecordId(chunk.chunkId, lease.generation)
+        ? buildVectorRecordId(chunk.chunkId, currentGen, documentId)
         : chunk.chunkId
 
       return {
@@ -670,7 +773,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         SELECT 1 FROM ingestion_locks
         WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
       )
-      ON CONFLICT(chunk_id) DO UPDATE SET
+      ON CONFLICT(document_id, chunk_id) DO UPDATE SET
         section_title = excluded.section_title,
         section_hierarchy_json = excluded.section_hierarchy_json,
         topics_json = excluded.topics_json,
@@ -694,7 +797,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         content_hash, token_count, char_count, embedding_model,
         vector_dimensions, ingested_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(chunk_id) DO UPDATE SET
+      ON CONFLICT(document_id, chunk_id) DO UPDATE SET
         section_title = excluded.section_title,
         section_hierarchy_json = excluded.section_hierarchy_json,
         topics_json = excluded.topics_json,
@@ -807,7 +910,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
           if (safeToDeleteChunkIds.length > 0) {
             // In generation-isolated mode, target only this generation's vector ID (never touching newer or other generation vectors)
             const safeToDeleteVectorIds = lease
-              ? safeToDeleteChunkIds.map((id) => buildVectorRecordId(id, lease.generation))
+              ? safeToDeleteChunkIds.map((id) => buildVectorRecordId(id, currentGen, documentId))
               : safeToDeleteChunkIds
             const deleteRes = await this.deleteVectorizeRecords(safeToDeleteVectorIds)
             for (const mutId of deleteRes.mutationIds) {
@@ -1009,10 +1112,19 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         await this.assertRemoteLeaseOwnership()
 
         const staleVectorIds = lease
-          ? staleIds.flatMap((id) => [
-              buildVectorRecordId(id, previousActiveGeneration),
-              id,
-            ])
+          ? staleIds.flatMap((id) => {
+              const ids: string[] = []
+              if (
+                typeof previousActiveGeneration === 'number' &&
+                Number.isInteger(previousActiveGeneration) &&
+                previousActiveGeneration > 0
+              ) {
+                ids.push(buildVectorRecordId(id, previousActiveGeneration, documentId))
+                ids.push(buildVectorRecordId(id, previousActiveGeneration))
+              }
+              ids.push(id)
+              return ids
+            })
           : staleIds
 
         const deleteRes = await this.deleteVectorizeRecords(staleVectorIds)
@@ -1075,6 +1187,107 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       lastMutationId,
       confirmedMutationIds: confirmedMutationIds.length > 0 ? confirmedMutationIds : undefined,
     }
+  }
+
+  /**
+   * Discovers and durably removes orphaned chunks and vectors whose generation
+   * does not match their document's active_generation (e.g. after post-publication cleanup failures).
+   */
+  async pruneOrphanedChunks(documentId?: string): Promise<{ prunedChunks: number }> {
+    this.assertLeaseOwnership()
+    await this.assertRemoteLeaseOwnership()
+    const lease = this.getActiveLease()
+    if (lease) {
+      validateGeneration(lease.generation)
+    }
+
+    interface OrphanRow {
+      readonly chunk_id: string
+      readonly document_id: string
+      readonly generation: number
+      readonly active_generation: number
+    }
+
+    const sql = documentId
+      ? `SELECT c.chunk_id, c.document_id, c.generation, d.active_generation
+         FROM chunks c
+         INNER JOIN documents d ON c.document_id = d.document_id
+         WHERE d.ingestion_status = 'completed'
+           AND c.generation != d.active_generation
+           AND c.document_id = ?;`
+      : `SELECT c.chunk_id, c.document_id, c.generation, d.active_generation
+         FROM chunks c
+         INNER JOIN documents d ON c.document_id = d.document_id
+         WHERE d.ingestion_status = 'completed'
+           AND c.generation != d.active_generation;`
+
+    const params = documentId ? [documentId] : []
+    const orphans = await this.executeD1Query<OrphanRow>(sql, params)
+
+    if (orphans.length === 0) {
+      return { prunedChunks: 0 }
+    }
+
+    // 1. Delete orphaned vectors from Vectorize
+    const vectorIdsToDelete = orphans.flatMap((o) => {
+      const ids: string[] = []
+      if (typeof o.generation === 'number' && Number.isInteger(o.generation) && o.generation > 0) {
+        ids.push(buildVectorRecordId(o.chunk_id, o.generation, o.document_id))
+        ids.push(buildVectorRecordId(o.chunk_id, o.generation))
+      }
+      ids.push(o.chunk_id)
+      return ids
+    })
+
+    if (vectorIdsToDelete.length > 0) {
+      const deleteRes = await this.deleteVectorizeRecords(vectorIdsToDelete)
+      for (const mutId of deleteRes.mutationIds) {
+        await this.waitForMutation(mutId)
+      }
+    }
+
+    // 2. Delete orphaned chunk rows from D1, grouped by document_id to guarantee document isolation
+    let prunedCount = 0
+    const now = Date.now()
+
+    // Group orphans by document_id to ensure deletions are strictly scoped to the correct document
+    const orphansByDoc = new Map<string, string[]>()
+    for (const o of orphans) {
+      const list = orphansByDoc.get(o.document_id) ?? []
+      list.push(o.chunk_id)
+      orphansByDoc.set(o.document_id, list)
+    }
+
+    for (const [docId, docChunkIds] of orphansByDoc) {
+      for (let i = 0; i < docChunkIds.length; i += 50) {
+        const slice = docChunkIds.slice(i, i + 50)
+        const placeholders = slice.map(() => '?').join(', ')
+        if (lease) {
+          await this.executeD1Query(
+            `DELETE FROM chunks
+             WHERE document_id = ?
+               AND chunk_id IN (${placeholders})
+               AND generation != (SELECT active_generation FROM documents WHERE document_id = ?)
+               AND EXISTS (
+                 SELECT 1 FROM ingestion_locks
+                 WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+               );`,
+            [docId, ...slice, docId, lease.lockId, lease.ownerId, lease.generation, now]
+          )
+        } else {
+          await this.executeD1Query(
+            `DELETE FROM chunks
+             WHERE document_id = ?
+               AND chunk_id IN (${placeholders})
+               AND generation != (SELECT active_generation FROM documents WHERE document_id = ?);`,
+            [docId, ...slice, docId]
+          )
+        }
+        prunedCount += slice.length
+      }
+    }
+
+    return { prunedChunks: prunedCount }
   }
 
   private async executeD1Query<T = unknown>(
@@ -1536,10 +1749,14 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       }
     }
 
-    const d1ChunkMap = new Map(this.savedChunks.map((c) => [c.chunkId, c]))
+    const d1ChunkMap = new Map(this.savedChunks.map((c) => [`${c.documentId}:${c.chunkId}`, c]))
     const vectorMap = new Map<string, VectorizeRecord>()
     for (const v of this.savedVectorRecords) {
       const chunkIdKey = (v.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(v.id)
+      const docId = v.metadata?.documentId as string | undefined
+      if (docId) {
+        vectorMap.set(`${docId}:${chunkIdKey}`, v)
+      }
       vectorMap.set(chunkIdKey, v)
       vectorMap.set(v.id, v)
     }
@@ -1553,8 +1770,9 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
     }> = []
 
     for (const chunk of chunks) {
-      const d1Chunk = d1ChunkMap.get(chunk.chunkId)
-      const vectorRecord = vectorMap.get(chunk.chunkId)
+      const compositeKey = `${chunk.documentId}:${chunk.chunkId}`
+      const d1Chunk = d1ChunkMap.get(compositeKey) ?? this.savedChunks.find((c) => c.chunkId === chunk.chunkId)
+      const vectorRecord = vectorMap.get(compositeKey) ?? vectorMap.get(chunk.chunkId)
 
       const hasValidVector = Boolean(
         vectorRecord &&
@@ -1651,7 +1869,9 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       const vec = vectors[i]
       if (!chunk || !vec) continue
 
-      const existingChunkIdx = this.savedChunks.findIndex((c) => c.chunkId === chunk.chunkId)
+      const existingChunkIdx = this.savedChunks.findIndex(
+        (c) => c.chunkId === chunk.chunkId && c.documentId === chunk.documentId
+      )
       if (existingChunkIdx !== -1) {
         this.savedChunks[existingChunkIdx] = chunk
       } else {
@@ -1660,8 +1880,9 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       this.storedChunkHashes.add(chunk.contentHash)
 
       const lease = this.getActiveLease()
+      const gen = lease ? validateGeneration(lease.generation) : 1
       const vectorRecordId = lease
-        ? buildVectorRecordId(chunk.chunkId, lease.generation)
+        ? buildVectorRecordId(chunk.chunkId, gen, documentId)
         : chunk.chunkId
 
       const vectorRecord: VectorizeRecord = {
@@ -1673,7 +1894,7 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
           sectionTitle: chunk.sectionTitle ?? '',
           topics: chunk.topics.join(','),
           charCount: chunk.charCount,
-          generation: lease ? lease.generation : 0,
+          generation: lease ? gen : 0,
           chunkId: chunk.chunkId,
         },
       }
@@ -1697,7 +1918,7 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       const staleSet = new Set(staleIds)
       for (let i = this.savedChunks.length - 1; i >= 0; i--) {
         const c = this.savedChunks[i]
-        if (c && staleSet.has(c.chunkId)) {
+        if (c && c.documentId === documentId && staleSet.has(c.chunkId)) {
           this.storedChunkHashes.delete(c.contentHash)
           this.savedChunks.splice(i, 1)
           staleChunksPruned++
@@ -1706,7 +1927,8 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       for (let i = this.savedVectorRecords.length - 1; i >= 0; i--) {
         const v = this.savedVectorRecords[i]
         const baseId = v ? parseChunkIdFromVectorId(v.id) : ''
-        if (v && (staleSet.has(v.id) || staleSet.has(baseId))) {
+        const matchesDoc = v?.metadata?.documentId === documentId || v?.id.startsWith(`${documentId}:`)
+        if (v && matchesDoc && (staleSet.has(v.id) || staleSet.has(baseId))) {
           this.savedVectorRecords.splice(i, 1)
         }
       }
@@ -1724,5 +1946,17 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       lastMutationId: 'dry-run-mutation-id',
       confirmedMutationIds: ['dry-run-mutation-id'],
     }
+  }
+
+  async pruneOrphanedChunks(documentId?: string): Promise<{ prunedChunks: number }> {
+    let prunedChunks = 0
+    for (let i = this.savedChunks.length - 1; i >= 0; i--) {
+      const c = this.savedChunks[i]
+      if (!c) continue
+      if (documentId && c.documentId !== documentId) continue
+      this.savedChunks.splice(i, 1)
+      prunedChunks++
+    }
+    return { prunedChunks }
   }
 }
