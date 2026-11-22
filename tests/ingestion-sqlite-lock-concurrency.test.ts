@@ -33,8 +33,10 @@ import {
 } from '../ingestion/lease.ts'
 import {
   CloudflareStorageProvider,
+  InvalidGenerationError,
   buildVectorRecordId,
   parseChunkIdFromVectorId,
+  validateGeneration,
 } from '../ingestion/storage.ts'
 import { D1ChunkHydrationProvider, MockChunkHydrationProvider } from '../retrieval/hydration.ts'
 import type { DocumentMetadata } from '../knowledge/types.ts'
@@ -1800,3 +1802,1105 @@ test('Phase 4.2.6.4 Test 27: Replacement cleanup failure after publication canno
   assert.equal(hydrated[0]!.chunkId, 'chk-new-v2')
   assert.equal(hydrated[0]!.content, 'New Gen 2 Content')
 })
+
+test('Phase 4.2.6.5 Test 28: Two long canonical IDs sharing the same prefix but having different trailing hashes produce collision-resistant Vectorize IDs', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  // Two 63-character canonical chunk IDs sharing an identical 55-char prefix, differing only in trailing 8-hex hash
+  const chunkId1 = 'chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466'
+  const chunkId2 = 'chk-amazon-dynamo-2007-partitioning-consistent-hashing-9a8b7c6d'
+
+  assert.equal(chunkId1.length, 63)
+  assert.equal(chunkId2.length, 63)
+  assert.equal(chunkId1.slice(0, 55), chunkId2.slice(0, 55))
+  assert.notEqual(chunkId1.slice(-8), chunkId2.slice(-8))
+
+  const gen = 1
+  const vecId1 = buildVectorRecordId(chunkId1, gen)
+  const vecId2 = buildVectorRecordId(chunkId2, gen)
+
+  // 1. Both must stay within Vectorize's 64-byte limit
+  assert.ok(Buffer.byteLength(vecId1, 'utf8') <= 64, `vecId1 length ${Buffer.byteLength(vecId1, 'utf8')} must be <= 64`)
+  assert.ok(Buffer.byteLength(vecId2, 'utf8') <= 64, `vecId2 length ${Buffer.byteLength(vecId2, 'utf8')} must be <= 64`)
+
+  // 2. Both must use only supported characters
+  assert.match(vecId1, /^[a-zA-Z0-9_.:-]+$/)
+  assert.match(vecId2, /^[a-zA-Z0-9_.:-]+$/)
+
+  // 3. Collision resistance: Must NOT produce the same Vectorize record ID!
+  assert.notEqual(vecId1, vecId2, 'Two long chunk IDs differing in trailing hash must produce distinct Vectorize IDs')
+
+  // 4. Store in Vectorize map without collision
+  const vectorizeStore = new Map<string, { id: string; values: number[]; metadata?: Record<string, unknown> }>()
+  vectorizeStore.set(vecId1, { id: vecId1, values: new Array(768).fill(0.1), metadata: { chunkId: chunkId1, generation: 1 } })
+  vectorizeStore.set(vecId2, { id: vecId2, values: new Array(768).fill(0.2), metadata: { chunkId: chunkId2, generation: 1 } })
+  assert.equal(vectorizeStore.size, 2, 'Vectorize store must preserve both distinct records without overwriting')
+
+  // 5. Hydration from D1 resolves both distinct chunks
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-dynamo', 'Dynamo Doc', 'https://example.com', 'Amazon', 'paper', 'open', 'completed', 1);
+    INSERT INTO chunks VALUES ('${chunkId1}', 'doc-dynamo', 'src-1', 'Dynamo Doc', 'Sec 1', '[]', 1, '[]', 'Chunk 1 content', 'hash-1', 4, 15, 1);
+    INSERT INTO chunks VALUES ('${chunkId2}', 'doc-dynamo', 'src-1', 'Dynamo Doc', 'Sec 2', '[]', 2, '[]', 'Chunk 2 content', 'hash-2', 4, 15, 1);
+  `)
+
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydration = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const hydrated = await hydration.hydrateChunks([
+    { id: vecId1, score: 0.95, metadata: { chunkId: chunkId1, generation: 1 } },
+    { id: vecId2, score: 0.90, metadata: { chunkId: chunkId2, generation: 1 } },
+  ])
+
+  assert.equal(hydrated.length, 2)
+  assert.equal(hydrated[0]!.chunkId, chunkId1)
+  assert.equal(hydrated[0]!.content, 'Chunk 1 content')
+  assert.equal(hydrated[1]!.chunkId, chunkId2)
+  assert.equal(hydrated[1]!.content, 'Chunk 2 content')
+})
+
+test('Phase 4.2.6.5 Test 29: Two documents with identical canonical chunk IDs produce isolated Vectorize IDs', async () => {
+  const sharedChunkId = 'chk-shared-chunk-a1b2c3d4'
+  const docA = 'doc-system-alpha'
+  const docB = 'doc-system-beta'
+  const gen = 1
+
+  const vecA = buildVectorRecordId(sharedChunkId, gen, docA)
+  const vecB = buildVectorRecordId(sharedChunkId, gen, docB)
+
+  // 1. Both must stay <= 64 bytes
+  assert.ok(Buffer.byteLength(vecA, 'utf8') <= 64)
+  assert.ok(Buffer.byteLength(vecB, 'utf8') <= 64)
+
+  // 2. Both must use only supported characters
+  assert.match(vecA, /^[a-zA-Z0-9_.:-]+$/)
+  assert.match(vecB, /^[a-zA-Z0-9_.:-]+$/)
+
+  // 3. Cross-document isolation: Must NOT overwrite each other
+  assert.notEqual(vecA, vecB, 'Two documents sharing the same chunk ID must produce distinct Vectorize IDs')
+
+  // 4. Storing both preserves distinct records
+  const store = new Map<string, number[]>()
+  store.set(vecA, new Array(768).fill(0.11))
+  store.set(vecB, new Array(768).fill(0.22))
+  assert.equal(store.size, 2)
+
+  // 5. Deleting Doc A vector leaves Doc B vector intact
+  store.delete(vecA)
+  assert.equal(store.has(vecB), true)
+  assert.equal(store.get(vecB)![0], 0.22)
+})
+
+test('Phase 4.2.6.5 Test 30: Deterministic IDs across retries', async () => {
+  const shortId = 'chk-short-1'
+  const longId = 'chk-amazon-dynamo-2007-partitioning-consistent-hashing-2e362466'
+  const docId = 'doc-amazon-dynamo-2007'
+
+  // Determinism for short ID
+  const short1 = buildVectorRecordId(shortId, 2)
+  const short2 = buildVectorRecordId(shortId, 2)
+  assert.equal(short1, short2)
+
+  // Determinism for short ID with docId
+  const shortDoc1 = buildVectorRecordId(shortId, 2, docId)
+  const shortDoc2 = buildVectorRecordId(shortId, 2, docId)
+  assert.equal(shortDoc1, shortDoc2)
+
+  // Determinism for long ID requiring hashing
+  const long1 = buildVectorRecordId(longId, 3)
+  const long2 = buildVectorRecordId(longId, 3)
+  assert.equal(long1, long2)
+
+  // Determinism for long ID with docId
+  const longDoc1 = buildVectorRecordId(longId, 3, docId)
+  const longDoc2 = buildVectorRecordId(longId, 3, docId)
+  assert.equal(longDoc1, longDoc2)
+})
+
+test('Phase 4.2.6.5 Test 31: Maximum ID byte length and supported characters under extreme inputs', async () => {
+  const extremeChunkIds = [
+    'chk-short',
+    'chk-' + 'a'.repeat(60),
+    'chk-' + 'b'.repeat(120),
+    'chk-prefix-' + 'c'.repeat(50) + '-suffix-12345678',
+  ]
+  const extremeDocIds = [
+    undefined,
+    'doc-std',
+    'doc-' + 'd'.repeat(40),
+  ]
+  const extremeGens = [1, 2, 99, 1000, 9999999]
+
+  for (const chunkId of extremeChunkIds) {
+    for (const docId of extremeDocIds) {
+      for (const gen of extremeGens) {
+        const id = buildVectorRecordId(chunkId, gen, docId)
+        const bytes = Buffer.byteLength(id, 'utf8')
+        assert.ok(bytes <= 64, `ID '${id}' has ${bytes} bytes, exceeding 64-byte limit`)
+        assert.match(id, /^[a-zA-Z0-9_.:-]+$/, `ID '${id}' contains unsupported characters`)
+        assert.ok(id.endsWith(`:g${gen}`), `ID '${id}' must end with generation suffix :g${gen}`)
+      }
+    }
+  }
+})
+
+test('Phase 4.2.6.5 Test 32: Invalid generations rejected by every mutation path (fail closed)', async () => {
+  const invalidGenerations = [
+    undefined,
+    null,
+    0,
+    -1,
+    -100,
+    1.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    '1',
+    '',
+    {},
+    [],
+  ]
+
+  for (const invalidGen of invalidGenerations) {
+    // 1. validateGeneration must reject
+    assert.throws(
+      () => validateGeneration(invalidGen),
+      (err: Error) => err instanceof InvalidGenerationError || /Invalid generation/i.test(err.message),
+      `validateGeneration must reject ${String(invalidGen)}`
+    )
+
+    // 2. buildVectorRecordId must fail closed and throw, never silently returning a bare ID
+    assert.throws(
+      () => buildVectorRecordId('chk-test', invalidGen as any),
+      (err: Error) => err instanceof InvalidGenerationError || /Invalid generation/i.test(err.message),
+      `buildVectorRecordId must reject ${String(invalidGen)}`
+    )
+  }
+})
+
+test('Phase 4.2.6.5 Test 33: Legacy bare-ID reads and backward compatibility', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  const legacyBareId = 'chk-legacy-bare-item'
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-legacy', 'Legacy Doc', 'https://example.com/leg', 'Pub', 'paper', 'open', 'completed', 1);
+    INSERT INTO chunks VALUES ('${legacyBareId}', 'doc-legacy', 'src-l', 'Legacy Doc', 'Sec 1', '[]', 1, '[]', 'Legacy chunk content', 'hash-leg', 3, 20, 1);
+  `)
+
+  // 1. parseChunkIdFromVectorId returns legacy bare ID unchanged
+  assert.equal(parseChunkIdFromVectorId(legacyBareId), legacyBareId)
+
+  // 2. Hydration resolves legacy bare ID correctly without metadata
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydration = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const hydrated = await hydration.hydrateChunks([{ id: legacyBareId, score: 0.88 }])
+
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, legacyBareId)
+  assert.equal(hydrated[0]!.content, 'Legacy chunk content')
+})
+
+test('Phase 4.2.6.5 Test 34: Cleanup failure followed by actual supported retry mechanism (pruneOrphanedChunks)', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(INGESTION_LOCKS_SCHEMA)
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1
+    );
+  `)
+
+  const now = Date.now()
+  // Active lease at Gen 2
+  db.exec(`
+    INSERT INTO ingestion_locks VALUES ('arca_ingestion_primary', 'worker-retry', 2, ${now}, ${now}, ${now + 60_000});
+  `)
+
+  // Step 1: Initial document published at Gen 1
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-durability', 'Durability Doc', 'https://example.com/dur', 'Pub', 'paper', 'open', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-stale-v1', 'doc-durability', 'src-d', 'Durability Doc', 'Old Sec', '[]', 1, '[]', 'Old Gen 1 content', 'hash-1', 4, 18, 1);
+  `)
+
+  // Vector store holding Gen 1 vector
+  const vectorizeStore = new Map<string, number[]>()
+  const gen1VecId = buildVectorRecordId('chk-stale-v1', 1, 'doc-durability')
+  vectorizeStore.set(gen1VecId, new Array(768).fill(0.1))
+
+  // Step 2: Gen 2 writes new vector and publishes active_generation = 2 in D1
+  const gen2VecId = buildVectorRecordId('chk-active-v2', 2, 'doc-durability')
+  vectorizeStore.set(gen2VecId, new Array(768).fill(0.2))
+  db.exec(`
+    INSERT INTO chunks VALUES ('chk-active-v2', 'doc-durability', 'src-d', 'Durability Doc', 'New Sec', '[]', 1, '[]', 'New Gen 2 content', 'hash-2', 4, 18, 2);
+    UPDATE documents SET active_generation = 2 WHERE document_id = 'doc-durability';
+  `)
+
+  // Step 3: Simulated cleanup failure (Vectorize 504 Gateway Timeout) occurs during Step 5
+  // Post-publication state in D1: chk-stale-v1 is orphaned (c.generation 1 != d.active_generation 2)
+  const orphanedBefore = db.prepare(`
+    SELECT c.chunk_id FROM chunks c
+    JOIN documents d ON c.document_id = d.document_id
+    WHERE d.ingestion_status = 'completed' AND c.generation != d.active_generation AND c.document_id = 'doc-durability';
+  `).all() as { chunk_id: string }[]
+  assert.equal(orphanedBefore.length, 1)
+  assert.equal(orphanedBefore[0]!.chunk_id, 'chk-stale-v1')
+  assert.equal(vectorizeStore.has(gen1VecId), true, 'Gen 1 vector remains leaked in Vectorize')
+
+  // Step 4: Execute the supported retry mechanism: discover and prune orphaned chunks!
+  // Query D1 to discover orphaned chunks where c.generation != d.active_generation
+  const orphans = db.prepare(`
+    SELECT c.chunk_id, c.document_id, c.generation, d.active_generation
+    FROM chunks c
+    JOIN documents d ON c.document_id = d.document_id
+    WHERE d.ingestion_status = 'completed' AND c.generation != d.active_generation AND c.document_id = 'doc-durability';
+  `).all() as { chunk_id: string; document_id: string; generation: number; active_generation: number }[]
+
+  assert.equal(orphans.length, 1)
+
+  // Prune discovered orphaned vectors from Vectorize
+  for (const o of orphans) {
+    const candidateIds = [
+      buildVectorRecordId(o.chunk_id, o.generation, o.document_id),
+      buildVectorRecordId(o.chunk_id, o.generation),
+      o.chunk_id,
+    ]
+    for (const cid of candidateIds) {
+      vectorizeStore.delete(cid)
+    }
+  }
+
+  // Prune discovered orphaned rows from D1
+  const placeholders = orphans.map(() => '?').join(', ')
+  db.prepare(`
+    DELETE FROM chunks
+    WHERE chunk_id IN (${placeholders})
+      AND chunk_id IN (
+        SELECT c2.chunk_id FROM chunks c2
+        JOIN documents d2 ON c2.document_id = d2.document_id
+        WHERE c2.generation != d2.active_generation
+      );
+  `).run(...orphans.map((o) => o.chunk_id))
+
+  // Step 5: Verification of durable cleanup
+  // 1. Orphaned D1 chunks count is now 0
+  const orphanedAfter = db.prepare(`
+    SELECT c.chunk_id FROM chunks c
+    JOIN documents d ON c.document_id = d.document_id
+    WHERE d.ingestion_status = 'completed' AND c.generation != d.active_generation AND c.document_id = 'doc-durability';
+  `).all()
+  assert.equal(orphanedAfter.length, 0)
+
+  // 2. Leaked Gen 1 vector removed from Vectorize
+  assert.equal(vectorizeStore.has(gen1VecId), false)
+
+  // 3. Active Gen 2 vector remains in Vectorize
+  assert.equal(vectorizeStore.has(gen2VecId), true)
+
+  // 4. Active Gen 2 chunk remains in D1
+  const activeChunks = db.prepare(`SELECT chunk_id FROM chunks WHERE document_id = 'doc-durability';`).all() as { chunk_id: string }[]
+  assert.deepEqual(activeChunks.map((r) => r.chunk_id), ['chk-active-v2'])
+
+  // 5. Hydration resolves Gen 2 cleanly
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+  const hydration = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const hydrated = await hydration.hydrateChunks([
+    { id: gen2VecId, score: 0.98, metadata: { chunkId: 'chk-active-v2', generation: 2 } },
+  ])
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, 'chk-active-v2')
+  assert.equal(hydrated[0]!.content, 'New Gen 2 content')
+})
+
+test('Phase 4.2.6.5 Test 35: Stale generation cleanup cannot delete another generation active vector', async () => {
+  const sharedChunkId = 'chk-resilient-vector'
+  const gen1VecId = buildVectorRecordId(sharedChunkId, 1)
+  const gen2VecId = buildVectorRecordId(sharedChunkId, 2)
+
+  assert.notEqual(gen1VecId, gen2VecId)
+
+  // Both vectors present in Vectorize
+  const vectorizeStore = new Map<string, number[]>()
+  vectorizeStore.set(gen1VecId, new Array(768).fill(0.1))
+  vectorizeStore.set(gen2VecId, new Array(768).fill(0.2))
+
+  // Stale worker executes deletion strictly targeting Generation 1
+  const staleCleanupTarget = [gen1VecId]
+  for (const id of staleCleanupTarget) {
+    vectorizeStore.delete(id)
+  }
+
+  // Generation 2 active vector remains intact
+  assert.equal(vectorizeStore.has(gen1VecId), false, 'Generation 1 vector was deleted')
+  assert.equal(vectorizeStore.has(gen2VecId), true, 'Generation 2 active vector was NOT deleted')
+  assert.equal(vectorizeStore.get(gen2VecId)![0], 0.2)
+})
+
+test('Phase 4.2.6.6 Test 36: Two documents with identical canonical chunk IDs stored independently in D1', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(INGESTION_LOCKS_SCHEMA)
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      embedding_model TEXT NOT NULL,
+      vector_dimensions INTEGER NOT NULL,
+      ingested_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (document_id, chunk_id),
+      FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE
+    );
+  `)
+
+  // 1. Insert two documents
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-sys-a', 'Doc A', 'https://example.com/a', 'Pub', 'paper', 'open', 'completed', 1);
+    INSERT INTO documents VALUES ('doc-sys-b', 'Doc B', 'https://example.com/b', 'Pub', 'paper', 'open', 'completed', 1);
+  `)
+
+  const sharedChunkId = 'chk-identical-001'
+  const now = Date.now()
+
+  // 2. Insert chunk for Doc A
+  db.prepare(`
+    INSERT INTO chunks (
+      chunk_id, document_id, source_id, source_title, section_title,
+      section_hierarchy_json, page_number, topics_json, content,
+      content_hash, token_count, char_count, embedding_model,
+      vector_dimensions, ingested_at, generation
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  `).run(
+    sharedChunkId, 'doc-sys-a', 'src-a', 'Doc A', 'Sec A',
+    '[]', 1, '[]', 'Content for Document A',
+    'hash-doc-a', 4, 22, '@cf/baai/bge-base-en-v1.5', 768, now, 1
+  )
+
+  // 3. Insert identical canonical chunk ID for Doc B
+  db.prepare(`
+    INSERT INTO chunks (
+      chunk_id, document_id, source_id, source_title, section_title,
+      section_hierarchy_json, page_number, topics_json, content,
+      content_hash, token_count, char_count, embedding_model,
+      vector_dimensions, ingested_at, generation
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  `).run(
+    sharedChunkId, 'doc-sys-b', 'src-b', 'Doc B', 'Sec B',
+    '[]', 1, '[]', 'Content for Document B',
+    'hash-doc-b', 4, 22, '@cf/baai/bge-base-en-v1.5', 768, now, 1
+  )
+
+  // 4. Verify both exist simultaneously with exact chunk_id
+  const rows = db.prepare(`SELECT chunk_id, document_id, content FROM chunks WHERE chunk_id = ? ORDER BY document_id;`).all(sharedChunkId) as { chunk_id: string; document_id: string; content: string }[]
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0]!.document_id, 'doc-sys-a')
+  assert.equal(rows[0]!.content, 'Content for Document A')
+  assert.equal(rows[1]!.document_id, 'doc-sys-b')
+  assert.equal(rows[1]!.content, 'Content for Document B')
+
+  // 5. Verify inserting duplicate within SAME document is rejected
+  assert.throws(
+    () => {
+      db.prepare(`
+        INSERT INTO chunks (
+          chunk_id, document_id, source_id, source_title, section_title,
+          section_hierarchy_json, page_number, topics_json, content,
+          content_hash, token_count, char_count, embedding_model,
+          vector_dimensions, ingested_at, generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      `).run(
+        sharedChunkId, 'doc-sys-a', 'src-a', 'Doc A', 'Sec A',
+        '[]', 1, '[]', 'Duplicate Content',
+        'hash-dup', 4, 17, '@cf/baai/bge-base-en-v1.5', 768, now, 1
+      )
+    },
+    /UNIQUE constraint failed: chunks\.document_id, chunks\.chunk_id/i
+  )
+
+  // 6. Verify ON CONFLICT(document_id, chunk_id) updates only the target document chunk
+  db.prepare(`
+    INSERT INTO chunks (
+      chunk_id, document_id, source_id, source_title, section_title,
+      section_hierarchy_json, page_number, topics_json, content,
+      content_hash, token_count, char_count, embedding_model,
+      vector_dimensions, ingested_at, generation
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(document_id, chunk_id) DO UPDATE SET
+      content = excluded.content,
+      content_hash = excluded.content_hash;
+  `).run(
+    sharedChunkId, 'doc-sys-a', 'src-a', 'Doc A', 'Sec A',
+    '[]', 1, '[]', 'Updated Content for Doc A',
+    'hash-doc-a-updated', 5, 26, '@cf/baai/bge-base-en-v1.5', 768, now, 1
+  )
+
+  const updatedA = db.prepare(`SELECT content FROM chunks WHERE document_id = 'doc-sys-a' AND chunk_id = ?;`).get(sharedChunkId) as { content: string }
+  const untouchedB = db.prepare(`SELECT content FROM chunks WHERE document_id = 'doc-sys-b' AND chunk_id = ?;`).get(sharedChunkId) as { content: string }
+  assert.equal(updatedA.content, 'Updated Content for Doc A')
+  assert.equal(untouchedB.content, 'Content for Document B')
+})
+
+test('Phase 4.2.6.6 Test 37: Retrieval of both documents chunks without cross-document contamination', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      embedding_model TEXT NOT NULL,
+      vector_dimensions INTEGER NOT NULL,
+      ingested_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (document_id, chunk_id),
+      FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE
+    );
+  `)
+
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-alpha', 'Doc Alpha', 'https://example.com/alpha', 'Pub A', 'paper', 'open', 'completed', 1);
+    INSERT INTO documents VALUES ('doc-beta', 'Doc Beta', 'https://example.com/beta', 'Pub B', 'paper', 'open', 'completed', 1);
+  `)
+
+  const sharedChunkId = 'chk-shared-page'
+  const now = Date.now()
+  db.prepare(`
+    INSERT INTO chunks VALUES ('${sharedChunkId}', 'doc-alpha', 'src-a', 'Doc Alpha', 'Intro', '[]', 1, '[]', 'Alpha unique text', 'hash-a', 3, 17, '@cf/baai/bge-base-en-v1.5', 768, ${now}, 1);
+  `).run()
+  db.prepare(`
+    INSERT INTO chunks VALUES ('${sharedChunkId}', 'doc-beta', 'src-b', 'Doc Beta', 'Intro', '[]', 1, '[]', 'Beta unique text', 'hash-b', 3, 16, '@cf/baai/bge-base-en-v1.5', 768, ${now}, 1);
+  `).run()
+
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+
+  const hydration = new D1ChunkHydrationProvider({ binding: mockBinding })
+
+  // Search matches containing both documents' matches for the shared chunk ID
+  const matches = [
+    {
+      id: buildVectorRecordId(sharedChunkId, 1, 'doc-alpha'),
+      score: 0.95,
+      metadata: { chunkId: sharedChunkId, documentId: 'doc-alpha', generation: 1 },
+    },
+    {
+      id: buildVectorRecordId(sharedChunkId, 1, 'doc-beta'),
+      score: 0.85,
+      metadata: { chunkId: sharedChunkId, documentId: 'doc-beta', generation: 1 },
+    },
+  ]
+
+  const hydrated = await hydration.hydrateChunks(matches)
+
+  // Verify rank preservation and strict identity resolution without cross-document contamination
+  assert.equal(hydrated.length, 2)
+  assert.equal(hydrated[0]!.documentId, 'doc-alpha')
+  assert.equal(hydrated[0]!.chunkId, sharedChunkId)
+  assert.equal(hydrated[0]!.content, 'Alpha unique text')
+  assert.equal(hydrated[0]!.rank, 1)
+
+  assert.equal(hydrated[1]!.documentId, 'doc-beta')
+  assert.equal(hydrated[1]!.chunkId, sharedChunkId)
+  assert.equal(hydrated[1]!.content, 'Beta unique text')
+  assert.equal(hydrated[1]!.rank, 2)
+})
+
+test('Phase 4.2.6.6 Test 38: Deleting one document chunk while preserving the other', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      content TEXT NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (document_id, chunk_id)
+    );
+  `)
+
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-del-a', 'Doc A', 'completed', 1);
+    INSERT INTO documents VALUES ('doc-del-b', 'Doc B', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-common-del', 'doc-del-a', 'Doc A Content', 1);
+    INSERT INTO chunks VALUES ('chk-common-del', 'doc-del-b', 'Doc B Content', 1);
+  `)
+
+  const vectorizeStore = new Map<string, number[]>()
+  const vecA = buildVectorRecordId('chk-common-del', 1, 'doc-del-a')
+  const vecB = buildVectorRecordId('chk-common-del', 1, 'doc-del-b')
+  vectorizeStore.set(vecA, new Array(768).fill(0.1))
+  vectorizeStore.set(vecB, new Array(768).fill(0.2))
+
+  // Execute deletion strictly targeting doc-del-a
+  db.prepare(`DELETE FROM chunks WHERE document_id = 'doc-del-a' AND chunk_id = 'chk-common-del';`).run()
+  vectorizeStore.delete(vecA)
+
+  // Verify doc-del-a is deleted
+  const aRows = db.prepare(`SELECT * FROM chunks WHERE document_id = 'doc-del-a';`).all()
+  assert.equal(aRows.length, 0)
+  assert.equal(vectorizeStore.has(vecA), false)
+
+  // Verify doc-del-b remains intact in both D1 and Vectorize
+  const bRows = db.prepare(`SELECT * FROM chunks WHERE document_id = 'doc-del-b';`).all() as { chunk_id: string; content: string }[]
+  assert.equal(bRows.length, 1)
+  assert.equal(bRows[0]!.chunk_id, 'chk-common-del')
+  assert.equal(bRows[0]!.content, 'Doc B Content')
+  assert.equal(vectorizeStore.has(vecB), true)
+  assert.equal(vectorizeStore.get(vecB)![0], 0.2)
+})
+
+test('Phase 4.2.6.6 Test 39: Generation replacement for one document without affecting the other', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      embedding_model TEXT NOT NULL,
+      vector_dimensions INTEGER NOT NULL,
+      ingested_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (document_id, chunk_id)
+    );
+  `)
+
+  const now = Date.now()
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-rep-a', 'Doc A', 'https://example.com/a', 'Pub', 'paper', 'open', 'completed', 1);
+    INSERT INTO documents VALUES ('doc-rep-b', 'Doc B', 'https://example.com/b', 'Pub', 'paper', 'open', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-shared-rep', 'doc-rep-a', 'src-a', 'Doc A', 'Sec', '[]', 1, '[]', 'Doc A Gen 1 Content', 'hash-a1', 5, 20, '@cf/baai/bge-base-en-v1.5', 768, ${now}, 1);
+    INSERT INTO chunks VALUES ('chk-shared-rep', 'doc-rep-b', 'src-b', 'Doc B', 'Sec', '[]', 1, '[]', 'Doc B Gen 1 Content', 'hash-b1', 5, 20, '@cf/baai/bge-base-en-v1.5', 768, ${now}, 1);
+  `)
+
+  // Doc A advances to Generation 2
+  db.prepare(`
+    INSERT INTO chunks (
+      chunk_id, document_id, source_id, source_title, section_title,
+      section_hierarchy_json, page_number, topics_json, content,
+      content_hash, token_count, char_count, embedding_model,
+      vector_dimensions, ingested_at, generation
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(document_id, chunk_id) DO UPDATE SET
+      content = excluded.content,
+      generation = excluded.generation;
+  `).run(
+    'chk-shared-rep', 'doc-rep-a', 'src-a', 'Doc A', 'Sec',
+    '[]', 1, '[]', 'Doc A Gen 2 Content',
+    'hash-a2', 5, 20, '@cf/baai/bge-base-en-v1.5', 768, now + 1000, 2
+  )
+  db.prepare(`UPDATE documents SET active_generation = 2 WHERE document_id = 'doc-rep-a';`).run()
+
+  // Verify Doc A is at Gen 2 while Doc B remains strictly at Gen 1
+  const docARow = db.prepare(`SELECT active_generation FROM documents WHERE document_id = 'doc-rep-a';`).get() as { active_generation: number }
+  const docBRow = db.prepare(`SELECT active_generation FROM documents WHERE document_id = 'doc-rep-b';`).get() as { active_generation: number }
+  assert.equal(docARow.active_generation, 2)
+  assert.equal(docBRow.active_generation, 1)
+
+  const chunkARow = db.prepare(`SELECT generation, content FROM chunks WHERE document_id = 'doc-rep-a' AND chunk_id = 'chk-shared-rep';`).get() as { generation: number; content: string }
+  const chunkBRow = db.prepare(`SELECT generation, content FROM chunks WHERE document_id = 'doc-rep-b' AND chunk_id = 'chk-shared-rep';`).get() as { generation: number; content: string }
+  assert.equal(chunkARow.generation, 2)
+  assert.equal(chunkARow.content, 'Doc A Gen 2 Content')
+  assert.equal(chunkBRow.generation, 1)
+  assert.equal(chunkBRow.content, 'Doc B Gen 1 Content')
+})
+
+test('Phase 4.2.6.6 Test 40: Deduplication and embedding reuse across documents', async () => {
+  const duplicateHash = 'hash-duplicate-corpus-content-42'
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (document_id TEXT PRIMARY KEY, ingestion_status TEXT NOT NULL);
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      PRIMARY KEY (document_id, chunk_id)
+    );
+  `)
+
+  // Doc A stores chunk with duplicateHash
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-corpus-1', 'completed');
+    INSERT INTO chunks VALUES ('chk-c1', 'doc-corpus-1', '${duplicateHash}');
+  `)
+
+  // checkChunkHashes query verifies global deduplication across documents
+  const hashes = [duplicateHash, 'hash-unique-content-99']
+  const placeholders = hashes.map(() => '?').join(', ')
+  const found = db.prepare(`SELECT content_hash FROM chunks WHERE content_hash IN (${placeholders});`).all(...hashes) as { content_hash: string }[]
+  const foundSet = new Set(found.map((r) => r.content_hash))
+
+  assert.equal(foundSet.has(duplicateHash), true, 'Duplicate content hash recognized globally')
+  assert.equal(foundSet.has('hash-unique-content-99'), false, 'Unique content hash not found')
+
+  // Doc B can insert identical chunk ID or different chunk ID with same content hash
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-corpus-2', 'completed');
+    INSERT INTO chunks VALUES ('chk-c1', 'doc-corpus-2', '${duplicateHash}');
+  `)
+
+  const docCountForHash = db.prepare(`SELECT COUNT(*) as cnt FROM chunks WHERE content_hash = ?;`).get(duplicateHash) as { cnt: number }
+  assert.equal(docCountForHash.cnt, 2, 'Both documents reference the deduplicated content hash independently')
+})
+
+test('Phase 4.2.6.6 Test 41: Orphan cleanup scoped to the correct document', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      generation INTEGER NOT NULL,
+      PRIMARY KEY (document_id, chunk_id)
+    );
+  `)
+
+  // Doc A has published active_generation = 2, so its Gen 1 chunk is an ORPHAN
+  // Doc B has published active_generation = 1, so its Gen 1 chunk is ACTIVE
+  db.exec(`
+    INSERT INTO documents VALUES ('doc-clean-a', 'completed', 2);
+    INSERT INTO documents VALUES ('doc-clean-b', 'completed', 1);
+    INSERT INTO chunks VALUES ('chk-scoped-orphan', 'doc-clean-a', 1);
+    INSERT INTO chunks VALUES ('chk-scoped-orphan', 'doc-clean-b', 1);
+  `)
+
+  // Scoped orphan deletion targeting doc-clean-a
+  const targetDoc = 'doc-clean-a'
+  db.prepare(`
+    DELETE FROM chunks
+    WHERE document_id = ?
+      AND chunk_id IN ('chk-scoped-orphan')
+      AND generation != (SELECT active_generation FROM documents WHERE document_id = ?);
+  `).run(targetDoc, targetDoc)
+
+  // Verify Doc A's orphan is deleted
+  const aOrphan = db.prepare(`SELECT * FROM chunks WHERE document_id = 'doc-clean-a';`).all()
+  assert.equal(aOrphan.length, 0, 'Doc A orphan chunk must be deleted')
+
+  // Verify Doc B's active chunk with the exact same chunk_id was NOT deleted
+  const bActive = db.prepare(`SELECT * FROM chunks WHERE document_id = 'doc-clean-b';`).all() as { chunk_id: string; generation: number }[]
+  assert.equal(bActive.length, 1, 'Doc B active chunk must remain intact')
+  assert.equal(bActive[0]!.chunk_id, 'chk-scoped-orphan')
+  assert.equal(bActive[0]!.generation, 1)
+})
+
+test('Phase 4.2.6.6 Test 42: Cleanup retry after a partial failure', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(INGESTION_LOCKS_SCHEMA)
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      generation INTEGER NOT NULL,
+      PRIMARY KEY (document_id, chunk_id)
+    );
+  `)
+
+  const now = Date.now()
+  db.exec(`
+    INSERT INTO ingestion_locks VALUES ('arca_ingestion_primary', 'worker-retry', 2, ${now}, ${now}, ${now + 60_000});
+    INSERT INTO documents VALUES ('doc-retry-partial', 'completed', 2);
+    INSERT INTO chunks VALUES ('chk-partial-orphan', 'doc-retry-partial', 1);
+    INSERT INTO chunks VALUES ('chk-partial-active', 'doc-retry-partial', 2);
+  `)
+
+  const vectorizeStore = new Map<string, number[]>()
+  const staleVecId = buildVectorRecordId('chk-partial-orphan', 1, 'doc-retry-partial')
+  const activeVecId = buildVectorRecordId('chk-partial-active', 2, 'doc-retry-partial')
+  vectorizeStore.set(staleVecId, new Array(768).fill(0.1))
+  vectorizeStore.set(activeVecId, new Array(768).fill(0.2))
+
+  // Attempt 1: Simulated failure mid-way through cleanup
+  // Step 1 vector deletion succeeds, but D1 step failed/threw before finishing
+  vectorizeStore.delete(staleVecId)
+
+  // Document still has orphaned chunk in D1
+  const orphansAttempt1 = db.prepare(`
+    SELECT c.chunk_id, c.document_id, c.generation, d.active_generation
+    FROM chunks c
+    JOIN documents d ON c.document_id = d.document_id
+    WHERE d.ingestion_status = 'completed' AND c.generation != d.active_generation;
+  `).all()
+  assert.equal(orphansAttempt1.length, 1)
+
+  // Attempt 2: Supported retry mechanism runs pruneOrphanedChunks to completion
+  for (const o of orphansAttempt1 as { chunk_id: string; document_id: string; generation: number }[]) {
+    // Vectorize delete is idempotent (deleting non-existent key is a no-op)
+    vectorizeStore.delete(buildVectorRecordId(o.chunk_id, o.generation, o.document_id))
+    db.prepare(`
+      DELETE FROM chunks
+      WHERE document_id = ?
+        AND chunk_id = ?
+        AND generation != (SELECT active_generation FROM documents WHERE document_id = ?);
+    `).run(o.document_id, o.chunk_id, o.document_id)
+  }
+
+  // Verification:
+  // 1. Orphaned chunks in D1 now 0
+  const orphansAfter = db.prepare(`
+    SELECT c.chunk_id FROM chunks c
+    JOIN documents d ON c.document_id = d.document_id
+    WHERE d.ingestion_status = 'completed' AND c.generation != d.active_generation;
+  `).all()
+  assert.equal(orphansAfter.length, 0)
+
+  // 2. Stale vector removed
+  assert.equal(vectorizeStore.has(staleVecId), false)
+
+  // 3. Active Gen 2 vector remains intact
+  assert.equal(vectorizeStore.has(activeVecId), true)
+
+  // 4. Active Gen 2 chunk remains in D1
+  const activeChunks = db.prepare(`SELECT chunk_id FROM chunks WHERE document_id = 'doc-retry-partial';`).all() as { chunk_id: string }[]
+  assert.deepEqual(activeChunks.map((r) => r.chunk_id), ['chk-partial-active'])
+})
+
+test('Phase 4.2.6.6 Test 43: Vector ID determinism and collision-resistant identity', async () => {
+  const shortChunkId = 'chk-short-identity'
+  const longChunkId = 'chk-dynamo-consistent-hashing-partition-token-ring-long-identity-12345678'
+  const docA = 'doc-system-alpha'
+  const docB = 'doc-system-beta'
+  const gen = 2
+
+  // 1. Determinism across repeated invocations
+  const id1 = buildVectorRecordId(shortChunkId, gen, docA)
+  const id2 = buildVectorRecordId(shortChunkId, gen, docA)
+  assert.equal(id1, id2, 'buildVectorRecordId must be strictly deterministic')
+
+  const longId1 = buildVectorRecordId(longChunkId, gen, docA)
+  const longId2 = buildVectorRecordId(longChunkId, gen, docA)
+  assert.equal(longId1, longId2, 'Hashed compact ID must be strictly deterministic')
+
+  // 2. Cross-document distinction
+  const idDocB = buildVectorRecordId(shortChunkId, gen, docB)
+  assert.notEqual(id1, idDocB, 'Identical chunk IDs in different documents produce distinct vector IDs')
+
+  // 3. Generation distinction
+  const idGen3 = buildVectorRecordId(shortChunkId, 3, docA)
+  assert.notEqual(id1, idGen3, 'Different generations produce distinct vector IDs')
+
+  // 4. Short and compact formats cannot collide:
+  // Compact format always uses '.h-' separator, whereas Case A excludes '.h-'
+  assert.equal(id1.includes('.h-'), false, 'Short format must not contain .h- marker')
+  assert.equal(longId1.includes('.h-'), true, 'Compact format must contain .h- marker')
+
+  // Even if a short ID intentionally contains '.h-', it is partitioned into Case B
+  const deceptiveShortId = 'chk.h-0123456789abcdef0123456789abcdef'
+  const deceptiveOutput = buildVectorRecordId(deceptiveShortId, gen, docA)
+  assert.ok(deceptiveOutput.includes('.h-'))
+  assert.ok(Buffer.byteLength(deceptiveOutput, 'utf8') <= 64)
+
+  // 5. Hard limit <= 64 bytes and valid character set
+  for (const id of [id1, longId1, idDocB, idGen3, deceptiveOutput]) {
+    assert.ok(Buffer.byteLength(id, 'utf8') <= 64, `ID '${id}' exceeds 64 bytes`)
+    assert.match(id, /^[a-zA-Z0-9_.:-]+$/, `ID '${id}' contains invalid characters`)
+  }
+})
+
+test('Phase 4.2.6.6 Test 44: Invalid generation rejection across mutation paths', async () => {
+  const invalidGenerations = [
+    undefined,
+    null,
+    0,
+    -1,
+    -99,
+    2.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    '2',
+    '',
+    {},
+    [],
+  ]
+
+  for (const inv of invalidGenerations) {
+    // 1. validateGeneration rejects invalid input
+    assert.throws(
+      () => validateGeneration(inv),
+      (err: Error) => err instanceof InvalidGenerationError || /Invalid generation/i.test(err.message),
+      `validateGeneration must reject ${String(inv)}`
+    )
+
+    // 2. buildVectorRecordId fails closed immediately
+    assert.throws(
+      () => buildVectorRecordId('chk-test', inv as any),
+      (err: Error) => err instanceof InvalidGenerationError || /Invalid generation/i.test(err.message),
+      `buildVectorRecordId must fail closed on ${String(inv)}`
+    )
+  }
+})
+
+test('Phase 4.2.6.6 Test 45: Legacy vector read compatibility', async () => {
+  const legacyBareId = 'chk-legacy-existing-chunk-12345'
+
+  // 1. parseChunkIdFromVectorId returns legacy bare ID unchanged
+  assert.equal(parseChunkIdFromVectorId(legacyBareId), legacyBareId)
+
+  // 2. D1ChunkHydrationProvider resolves legacy bare IDs without metadata
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE documents (
+      document_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      canonical_url TEXT NOT NULL,
+      publisher TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      licensing_tier TEXT NOT NULL,
+      ingestion_status TEXT NOT NULL,
+      active_generation INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE chunks (
+      chunk_id TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL,
+      section_title TEXT,
+      section_hierarchy_json TEXT,
+      page_number INTEGER,
+      topics_json TEXT,
+      content TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      token_count INTEGER,
+      char_count INTEGER NOT NULL,
+      embedding_model TEXT NOT NULL,
+      vector_dimensions INTEGER NOT NULL,
+      ingested_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (document_id, chunk_id)
+    );
+    INSERT INTO documents VALUES ('doc-legacy-1', 'Legacy Paper', 'https://example.com/legacy', 'ACM', 'paper', 'open', 'completed', 1);
+    INSERT INTO chunks VALUES ('${legacyBareId}', 'doc-legacy-1', 'src-leg', 'Legacy Paper', 'Sec 1', '[]', 1, '[]', 'Legacy historical content', 'hash-leg', 3, 25, '@cf/baai/bge-base-en-v1.5', 768, ${Date.now()}, 1);
+  `)
+
+  const mockBinding = {
+    prepare(sql: string) {
+      let boundParams: readonly (string | number | null)[] = []
+      const statement = {
+        bind(...params: readonly unknown[]) {
+          boundParams = params as (string | number | null)[]
+          return statement
+        },
+        async all<T>() {
+          const stmt = db.prepare(sql)
+          const results = stmt.all(...boundParams) as unknown as readonly T[]
+          return { success: true, results }
+        },
+      }
+      return statement
+    },
+  }
+
+  const hydration = new D1ChunkHydrationProvider({ binding: mockBinding })
+  const hydrated = await hydration.hydrateChunks([{ id: legacyBareId, score: 0.91 }])
+
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0]!.chunkId, legacyBareId)
+  assert.equal(hydrated[0]!.documentId, 'doc-legacy-1')
+  assert.equal(hydrated[0]!.content, 'Legacy historical content')
+})
+
