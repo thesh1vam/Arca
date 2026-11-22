@@ -104,6 +104,18 @@ export async function runCli(args: readonly string[]): Promise<number> {
         vectorizeIndexName: config.vectorizeIndexName,
       })
 
+  const isCleanup = args.includes('--cleanup') || args.includes('--prune-orphans')
+  if (isCleanup) {
+    console.log('Starting orphaned chunks and vectors cleanup...')
+    if (storageProvider.pruneOrphanedChunks) {
+      const res = await storageProvider.pruneOrphanedChunks()
+      console.log(`Orphan cleanup completed. Pruned ${res.prunedChunks} orphaned chunks/vectors.`)
+    } else {
+      console.log('Cleanup not supported by selected storage provider.')
+    }
+    return 0
+  }
+
   console.log('Starting ingestion pipeline execution...')
 
   let summary: IngestionRunSummary
