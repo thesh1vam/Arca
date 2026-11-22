@@ -250,10 +250,16 @@ function mapRowsToHydratedChunks(
   matches: readonly VectorSearchMatch[],
   rows: readonly D1RawRow[]
 ): readonly HydratedChunk[] {
-  const rowMap = new Map<string, D1RawRow>()
+  // Index rows by composite key: ${document_id}:${chunk_id}
+  const compositeMap = new Map<string, D1RawRow>()
+  // Track all rows per canonical chunk_id to detect ambiguity for legacy records
+  const rowsByChunkId = new Map<string, D1RawRow[]>()
+
   for (const r of rows) {
-    rowMap.set(`${r.document_id}:${r.chunk_id}`, r)
-    rowMap.set(r.chunk_id, r)
+    compositeMap.set(`${r.document_id}:${r.chunk_id}`, r)
+    const list = rowsByChunkId.get(r.chunk_id) ?? []
+    list.push(r)
+    rowsByChunkId.set(r.chunk_id, list)
   }
 
   const hydrated: HydratedChunk[] = []
@@ -262,13 +268,28 @@ function mapRowsToHydratedChunks(
   for (const match of matches) {
     const baseId =
       (match.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(match.id)
-    const docId = match.metadata?.documentId as string | undefined
-    const row =
-      (docId ? rowMap.get(`${docId}:${baseId}`) : undefined) ??
-      rowMap.get(baseId) ??
-      rowMap.get(match.id)
+    const docId = (match.metadata?.documentId as string) || undefined
+
+    let row: D1RawRow | undefined
+
+    if (docId) {
+      // 1. Authoritative resolution: resolve using documentId when available
+      row = compositeMap.get(`${docId}:${baseId}`)
+    } else {
+      // 2. Legacy fallback without documentId: check ambiguity
+      const candidateRows = rowsByChunkId.get(baseId) ?? rowsByChunkId.get(match.id)
+      if (candidateRows && candidateRows.length === 1) {
+        // Unambiguous legacy record: exactly one document possesses this chunk ID
+        row = candidateRows[0]
+      } else if (candidateRows && candidateRows.length > 1) {
+        // Ambiguous legacy record: multiple documents possess this chunk ID and match lacks
+        // authoritative documentId. Drop match safely rather than hydrating the wrong document.
+        row = undefined
+      }
+    }
+
     if (!row) {
-      // Stale or missing D1 record: skip gracefully without fabricating data
+      // Stale, missing, or ambiguous D1 record: skip gracefully without fabricating data
       continue
     }
 
@@ -378,7 +399,6 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
     } as D1RawRow
 
     this.records.set(`${row.documentId}:${row.chunkId}`, rawRow)
-    this.records.set(row.chunkId, rawRow)
   }
 
   /**
@@ -387,8 +407,13 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
   removeChunk(chunkId: string, documentId?: string): void {
     if (documentId) {
       this.records.delete(`${documentId}:${chunkId}`)
+    } else {
+      for (const [key, row] of this.records) {
+        if (row.chunk_id === chunkId) {
+          this.records.delete(key)
+        }
+      }
     }
-    this.records.delete(chunkId)
   }
 
   /**
@@ -401,35 +426,26 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
   async hydrateChunks(
     matches: readonly VectorSearchMatch[]
   ): Promise<readonly HydratedChunk[]> {
-    const rows: D1RawRow[] = []
-    for (const match of matches) {
-      const baseId =
-        (match.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(match.id)
-      const docId = match.metadata?.documentId as string | undefined
-      const row =
-        (docId ? this.records.get(`${docId}:${baseId}`) : undefined) ??
-        this.records.get(baseId) ??
-        this.records.get(match.id)
-      if (row) {
-        const rowAny = row as unknown as {
-          readonly ingestion_status?: string
-          readonly generation?: number
-          readonly active_generation?: number
-        }
-        if (rowAny.ingestion_status && rowAny.ingestion_status !== 'completed') {
-          continue
-        }
-        if (
-          rowAny.generation !== undefined &&
-          rowAny.active_generation !== undefined &&
-          rowAny.generation !== rowAny.active_generation
-        ) {
-          continue
-        }
-        rows.push(row)
+    const activeRows: D1RawRow[] = []
+    for (const [, row] of this.records) {
+      const rowAny = row as unknown as {
+        readonly ingestion_status?: string
+        readonly generation?: number
+        readonly active_generation?: number
       }
+      if (rowAny.ingestion_status && rowAny.ingestion_status !== 'completed') {
+        continue
+      }
+      if (
+        rowAny.generation !== undefined &&
+        rowAny.active_generation !== undefined &&
+        rowAny.generation !== rowAny.active_generation
+      ) {
+        continue
+      }
+      activeRows.push(row)
     }
 
-    return mapRowsToHydratedChunks(matches, rows)
+    return mapRowsToHydratedChunks(matches, activeRows)
   }
 }
