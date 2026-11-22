@@ -71,7 +71,12 @@ export function parseChunkIdFromVectorId(vectorId: string): string {
   if (idx !== -1 && idx > 0) {
     const suffix = vectorId.slice(idx + marker.length)
     if (/^\d+$/.test(suffix)) {
-      return vectorId.slice(0, idx)
+      let stripped = vectorId.slice(0, idx)
+      const colonIdx = stripped.indexOf(':')
+      if (colonIdx !== -1 && colonIdx > 0 && stripped.startsWith('doc-')) {
+        stripped = stripped.slice(colonIdx + 1)
+      }
+      return stripped
     }
   }
   return vectorId
@@ -247,6 +252,7 @@ function mapRowsToHydratedChunks(
 ): readonly HydratedChunk[] {
   const rowMap = new Map<string, D1RawRow>()
   for (const r of rows) {
+    rowMap.set(`${r.document_id}:${r.chunk_id}`, r)
     rowMap.set(r.chunk_id, r)
   }
 
@@ -256,7 +262,11 @@ function mapRowsToHydratedChunks(
   for (const match of matches) {
     const baseId =
       (match.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(match.id)
-    const row = rowMap.get(baseId) ?? rowMap.get(match.id)
+    const docId = match.metadata?.documentId as string | undefined
+    const row =
+      (docId ? rowMap.get(`${docId}:${baseId}`) : undefined) ??
+      rowMap.get(baseId) ??
+      rowMap.get(match.id)
     if (!row) {
       // Stale or missing D1 record: skip gracefully without fabricating data
       continue
@@ -344,7 +354,7 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
     const charCount = row.charCount ?? row.content.length
     const tokenCount = row.tokenCount ?? Math.ceil(charCount / 4)
 
-    this.records.set(row.chunkId, {
+    const rawRow = {
       chunk_id: row.chunkId,
       document_id: row.documentId,
       source_id: row.sourceId,
@@ -365,13 +375,19 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
       generation: row.generation ?? 1,
       active_generation: row.activeGeneration ?? (row.generation ?? 1),
       ...(row.ingestionStatus ? { ingestion_status: row.ingestionStatus } : { ingestion_status: 'completed' }),
-    } as D1RawRow)
+    } as D1RawRow
+
+    this.records.set(`${row.documentId}:${row.chunkId}`, rawRow)
+    this.records.set(row.chunkId, rawRow)
   }
 
   /**
    * Removes a chunk from the mock database (useful for testing missing/stale chunk handling).
    */
-  removeChunk(chunkId: string): void {
+  removeChunk(chunkId: string, documentId?: string): void {
+    if (documentId) {
+      this.records.delete(`${documentId}:${chunkId}`)
+    }
     this.records.delete(chunkId)
   }
 
@@ -389,7 +405,11 @@ export class MockChunkHydrationProvider implements ChunkHydrationProvider {
     for (const match of matches) {
       const baseId =
         (match.metadata?.chunkId as string) ?? parseChunkIdFromVectorId(match.id)
-      const row = this.records.get(baseId) ?? this.records.get(match.id)
+      const docId = match.metadata?.documentId as string | undefined
+      const row =
+        (docId ? this.records.get(`${docId}:${baseId}`) : undefined) ??
+        this.records.get(baseId) ??
+        this.records.get(match.id)
       if (row) {
         const rowAny = row as unknown as {
           readonly ingestion_status?: string
