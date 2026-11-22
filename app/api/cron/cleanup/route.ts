@@ -1,8 +1,8 @@
 /**
- * Arca Knowledge Base Cleanup Cron Handler (Phase 4.2.6.6)
+ * Arca Knowledge Base Cleanup Cron Handler (Phase 4.2.6.7)
  *
  * Route: POST /api/cron/cleanup
- * Optional Route: GET /api/cron/cleanup (diagnostic / manual trigger)
+ * Route: GET /api/cron/cleanup (strictly diagnostic, read-only)
  *
  * Implements bounded, idempotent orphan chunk and vector cleanup:
  * - Scans D1 for orphaned chunks (c.generation != d.active_generation)
@@ -10,16 +10,26 @@
  * - Safely deletes orphaned chunk records from Cloudflare D1
  * - Mutual exclusion: Acquires or verifies ingestion lease to prevent races with active ingestion workers
  * - Bounded execution: Limits processing to bounded slices per invocation to prevent Worker timeouts
- * - Authentication: Protected by CRON_SECRET bearer token header
+ * - Authentication: Protected by mandatory CRON_SECRET bearer token header (fails closed)
+ * - Read-only GET: Returns diagnostic status without modifying database or vector index
  */
 
 import { resolveCloudflareEnv } from '../../../../generation/env.ts'
 import {
   D1IngestionLeaseProvider,
   IngestionLeaseManager,
+  LockAcquisitionError,
 } from '../../../../ingestion/lease.ts'
 import { CloudflareStorageProvider } from '../../../../ingestion/storage.ts'
 import { emitStructuredLog, resolveRequestId } from '../../logger.ts'
+
+export interface CleanupCronDiagnosticResponse {
+  readonly status: 'ok' | 'degraded'
+  readonly service: 'arca-cleanup-cron'
+  readonly diagnosticOnly: true
+  readonly configured: boolean
+  readonly timestamp: string
+}
 
 export interface CleanupCronResponse {
   readonly success: boolean
@@ -30,54 +40,113 @@ export interface CleanupCronResponse {
   readonly error?: string
 }
 
-async function handleCleanup(request: Request): Promise<Response> {
+/**
+ * GET /api/cron/cleanup
+ * Strictly read-only and diagnostic. Never mutates D1 or Vectorize.
+ */
+export async function GET(request: Request): Promise<Response> {
+  const requestId = resolveRequestId(request)
+  let isConfigured = false
+
+  try {
+    const env = await resolveCloudflareEnv()
+    isConfigured = Boolean(
+      env.CLOUDFLARE_ACCOUNT_ID &&
+      env.CLOUDFLARE_API_TOKEN &&
+      env.CLOUDFLARE_D1_DATABASE_ID
+    )
+  } catch {
+    isConfigured = false
+  }
+
+  const responseBody: CleanupCronDiagnosticResponse = {
+    status: isConfigured ? 'ok' : 'degraded',
+    service: 'arca-cleanup-cron',
+    diagnosticOnly: true,
+    configured: isConfigured,
+    timestamp: new Date().toISOString(),
+  }
+
+  return Response.json(responseBody, {
+    status: 200,
+    headers: {
+      'Cache-Control': 'no-store',
+      'X-Request-Id': requestId,
+    },
+  })
+}
+
+/**
+ * POST /api/cron/cleanup
+ * Authenticated, lease-protected, bounded, and idempotent orphan chunk cleanup.
+ */
+export async function POST(request: Request): Promise<Response> {
   const startTime = Date.now()
   const requestId = resolveRequestId(request)
 
-  // 1. Authorization: Verify CRON_SECRET if configured
+  // 1. Mandatory CRON_SECRET Authentication: Fail closed if not configured or mismatched
   const cronSecret = process.env.CRON_SECRET
-  if (cronSecret) {
-    const authHeader = request.headers.get('authorization')
-    const expectedHeader = `Bearer ${cronSecret}`
-    if (authHeader !== expectedHeader) {
-      emitStructuredLog({
-        timestamp: new Date().toISOString(),
-        requestId,
-        method: request.method,
-        route: '/api/cron/cleanup',
-        outcome: 'client_error',
-        statusCode: 401,
-        durationMs: Date.now() - startTime,
-        error: {
-          code: 'UNAUTHORIZED',
-          message: 'Invalid or missing CRON_SECRET bearer authorization.',
-        },
-      })
-      return Response.json(
-        {
-          success: false,
-          error: 'Unauthorized: missing or invalid bearer token.',
-        },
-        { status: 401, headers: { 'Cache-Control': 'no-store' } }
-      )
-    }
+  if (!cronSecret) {
+    emitStructuredLog({
+      timestamp: new Date().toISOString(),
+      requestId,
+      method: 'POST',
+      route: '/api/cron/cleanup',
+      outcome: 'server_error',
+      statusCode: 500,
+      durationMs: Date.now() - startTime,
+      error: {
+        code: 'CRON_SECRET_UNCONFIGURED',
+        message: 'Endpoint misconfigured: CRON_SECRET environment variable is required.',
+      },
+    })
+    return Response.json(
+      {
+        success: false,
+        error: 'Endpoint misconfigured: CRON_SECRET environment variable is required.',
+      },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
+    )
+  }
+
+  const authHeader = request.headers.get('authorization')
+  if (!authHeader || !authHeader.startsWith('Bearer ') || authHeader.slice(7) !== cronSecret) {
+    emitStructuredLog({
+      timestamp: new Date().toISOString(),
+      requestId,
+      method: 'POST',
+      route: '/api/cron/cleanup',
+      outcome: 'client_error',
+      statusCode: 401,
+      durationMs: Date.now() - startTime,
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Invalid or missing bearer authorization.',
+      },
+    })
+    return Response.json(
+      {
+        success: false,
+        error: 'Unauthorized: missing or invalid bearer token.',
+      },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } }
+    )
   }
 
   // 2. Resolve Cloudflare environment and bindings
   let env: Awaited<ReturnType<typeof resolveCloudflareEnv>>
   try {
     env = await resolveCloudflareEnv()
-  } catch (err) {
+  } catch {
     return Response.json(
       {
         success: false,
-        error: `Failed to resolve Cloudflare environment: ${err instanceof Error ? err.message : String(err)}`,
+        error: 'Failed to resolve Cloudflare environment.',
       },
       { status: 500, headers: { 'Cache-Control': 'no-store' } }
     )
   }
 
-  // Check if D1 and credentials are configured
   const accountId = env.CLOUDFLARE_ACCOUNT_ID
   const apiToken = env.CLOUDFLARE_API_TOKEN
   const d1DatabaseId = env.CLOUDFLARE_D1_DATABASE_ID
@@ -95,7 +164,7 @@ async function handleCleanup(request: Request): Promise<Response> {
     )
   }
 
-  // 3. Mutual exclusion: Acquire dedicated cleanup lease to prevent races with active ingestion
+  // 3. Mutual exclusion: Acquire dedicated cleanup lease on global lock to prevent races with active ingestion
   const executeD1Query = async <T>(
     sql: string,
     params: readonly unknown[]
@@ -128,16 +197,22 @@ async function handleCleanup(request: Request): Promise<Response> {
     heartbeatIntervalMs: 10_000,
   })
 
+  let leaseAcquired = false
   try {
-    const acquired = await leaseManager.start()
-    if (!acquired) {
-      return Response.json(
-        {
-          success: false,
-          error: 'Ingestion lease currently held by another worker. Cleanup postponed to avoid race.',
-        },
-        { status: 409, headers: { 'Cache-Control': 'no-store' } }
-      )
+    try {
+      await leaseManager.start()
+      leaseAcquired = true
+    } catch (err) {
+      if (err instanceof LockAcquisitionError) {
+        return Response.json(
+          {
+            success: false,
+            error: 'Ingestion lease currently held by another worker. Cleanup postponed to avoid race.',
+          },
+          { status: 409, headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+      throw err
     }
 
     // 4. Execute bounded, idempotent orphan cleanup
@@ -151,13 +226,11 @@ async function handleCleanup(request: Request): Promise<Response> {
 
     const result = await storageProvider.pruneOrphanedChunks()
 
-    await leaseManager.stop()
-
     const durationMs = Date.now() - startTime
     emitStructuredLog({
       timestamp: new Date().toISOString(),
       requestId,
-      method: request.method,
+      method: 'POST',
       route: '/api/cron/cleanup',
       outcome: 'success',
       statusCode: 200,
@@ -174,25 +247,19 @@ async function handleCleanup(request: Request): Promise<Response> {
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     )
   } catch (err) {
-    try {
-      await leaseManager.stop()
-    } catch {
-      // Ignore lease release error on failure
-    }
-
     const durationMs = Date.now() - startTime
-    const errorMsg = err instanceof Error ? err.message : String(err)
+    const errorMsg = err instanceof Error ? err.message : 'Unknown cleanup error'
     emitStructuredLog({
       timestamp: new Date().toISOString(),
       requestId,
-      method: request.method,
+      method: 'POST',
       route: '/api/cron/cleanup',
       outcome: 'server_error',
       statusCode: 500,
       durationMs,
       error: {
         code: 'CLEANUP_FAILED',
-        message: errorMsg,
+        message: 'Orphan chunk cleanup failed execution.',
       },
     })
 
@@ -206,13 +273,13 @@ async function handleCleanup(request: Request): Promise<Response> {
       },
       { status: 500, headers: { 'Cache-Control': 'no-store' } }
     )
+  } finally {
+    if (leaseAcquired) {
+      try {
+        await leaseManager.stop()
+      } catch {
+        // Safe finally release
+      }
+    }
   }
-}
-
-export async function POST(request: Request): Promise<Response> {
-  return handleCleanup(request)
-}
-
-export async function GET(request: Request): Promise<Response> {
-  return handleCleanup(request)
 }
