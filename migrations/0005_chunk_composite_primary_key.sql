@@ -1,10 +1,12 @@
 -- ==============================================================================
--- Arca Phase 4.2.6.6 — Chunk Composite Primary Key & Identity Isolation
+-- Arca Phase 4.2.6.6 / 4.2.6.7 — Chunk Composite Primary Key & Identity Isolation
 -- ==============================================================================
 -- Transitions chunks table from single-column PRIMARY KEY (chunk_id) to composite
 -- PRIMARY KEY (document_id, chunk_id).
 --
 -- Guarantees:
+-- - Strict data preservation: Strict INSERT INTO without OR IGNORE fails visibly on conflicts
+-- - Atomic transaction: Migration failure rolls back cleanly without leaving orphan tables
 -- - Distinct documents can store identical canonical chunk IDs without collision
 -- - A single document cannot contain duplicate canonical chunk IDs
 -- - Preserves foreign key to documents(document_id) ON DELETE CASCADE
@@ -12,6 +14,10 @@
 --
 -- DO NOT execute this migration directly against local or remote databases.
 -- ==============================================================================
+
+PRAGMA foreign_keys = OFF;
+
+BEGIN TRANSACTION;
 
 CREATE TABLE IF NOT EXISTS chunks_new (
   chunk_id TEXT NOT NULL,
@@ -34,7 +40,8 @@ CREATE TABLE IF NOT EXISTS chunks_new (
   FOREIGN KEY (document_id) REFERENCES documents(document_id) ON DELETE CASCADE
 );
 
-INSERT OR IGNORE INTO chunks_new (
+-- Strict copy: Fails visibly on any constraint violation rather than silently discarding records
+INSERT INTO chunks_new (
   chunk_id,
   document_id,
   source_id,
@@ -79,3 +86,8 @@ CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_hash ON chunks(content_hash);
 CREATE INDEX IF NOT EXISTS idx_chunks_doc_gen ON chunks(document_id, generation);
+
+COMMIT;
+
+PRAGMA foreign_keys = ON;
+PRAGMA foreign_key_check;
