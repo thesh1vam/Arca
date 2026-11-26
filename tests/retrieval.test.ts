@@ -26,7 +26,11 @@ import {
 import {
   D1ChunkHydrationProvider,
   MockChunkHydrationProvider,
+  parseVectorRecordId,
 } from '../retrieval/hydration.ts'
+import { buildVectorRecordId } from '../ingestion/storage.ts'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { CloudflareD1HydrationConfig, D1DatabaseBinding } from '../retrieval/hydration.ts'
 import { SemanticRetriever } from '../retrieval/retriever.ts'
 import {
@@ -974,5 +978,421 @@ test('D1ChunkHydrationProvider surfaces malformed responses and API errors accur
     }, /missing result\[0\]\.results array/)
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+test('Phase 4.2.6.8 Investigation 3: Comprehensive Retrieval Identity & Metadata Fallback (All 13 Scenarios)', async () => {
+  const provider = new MockChunkHydrationProvider()
+
+  // Setup Document A (active gen 1)
+  provider.registerChunk({
+    chunkId: 'chk-shared',
+    documentId: 'doc-A',
+    sourceId: 'src-1',
+    sourceTitle: 'Doc A Source',
+    canonicalUrl: 'https://example.com/a',
+    publisher: 'Pub A',
+    sourceType: 'documentation',
+    content: 'Content from Document A for shared chunk',
+    contentHash: 'hash-shared-a',
+    generation: 1,
+    activeGeneration: 1,
+  })
+
+  provider.registerChunk({
+    chunkId: 'chk-unique-a',
+    documentId: 'doc-A',
+    sourceId: 'src-1',
+    sourceTitle: 'Doc A Source',
+    canonicalUrl: 'https://example.com/a',
+    publisher: 'Pub A',
+    sourceType: 'documentation',
+    content: 'Content from Document A for unique chunk',
+    contentHash: 'hash-unique-a',
+    generation: 1,
+    activeGeneration: 1,
+  })
+
+  // Setup Document B (active gen 1)
+  provider.registerChunk({
+    chunkId: 'chk-shared',
+    documentId: 'doc-B',
+    sourceId: 'src-2',
+    sourceTitle: 'Doc B Source',
+    canonicalUrl: 'https://example.com/b',
+    publisher: 'Pub B',
+    sourceType: 'documentation',
+    content: 'Content from Document B for shared chunk',
+    contentHash: 'hash-shared-b',
+    generation: 1,
+    activeGeneration: 1,
+  })
+
+  provider.registerChunk({
+    chunkId: 'chk-solo-b',
+    documentId: 'doc-B',
+    sourceId: 'src-2',
+    sourceTitle: 'Doc B Source',
+    canonicalUrl: 'https://example.com/b',
+    publisher: 'Pub B',
+    sourceType: 'documentation',
+    content: 'Content from Document B solo',
+    contentHash: 'hash-solo-b',
+    generation: 1,
+    activeGeneration: 1,
+  })
+
+  // Setup Document C (active gen 2, old gen 1 is inactive)
+  provider.registerChunk({
+    chunkId: 'chk-c-active',
+    documentId: 'doc-C',
+    sourceId: 'src-3',
+    sourceTitle: 'Doc C Source',
+    canonicalUrl: 'https://example.com/c',
+    publisher: 'Pub C',
+    sourceType: 'documentation',
+    content: 'Active gen 2 content for Doc C',
+    contentHash: 'hash-c-active',
+    generation: 2,
+    activeGeneration: 2,
+  })
+
+  provider.registerChunk({
+    chunkId: 'chk-c-old',
+    documentId: 'doc-C',
+    sourceId: 'src-3',
+    sourceTitle: 'Doc C Source',
+    canonicalUrl: 'https://example.com/c',
+    publisher: 'Pub C',
+    sourceType: 'documentation',
+    content: 'Stale gen 1 content for Doc C',
+    contentHash: 'hash-c-old',
+    generation: 1,
+    activeGeneration: 2, // inactive!
+  })
+
+  // Scenario 1: Valid documentId and valid matching chunk
+  const s1 = await provider.hydrateChunks([
+    { id: 'doc-A:chk-unique-a:g1', score: 0.95, metadata: { documentId: 'doc-A', chunkId: 'chk-unique-a' } },
+  ])
+  assert.equal(s1.length, 1)
+  assert.equal(s1[0].chunkId, 'chk-unique-a')
+  assert.equal(s1[0].documentId, 'doc-A')
+
+  // Scenario 2: Missing documentId, with exactly one matching canonical chunk (unambiguous legacy)
+  const s2 = await provider.hydrateChunks([
+    { id: 'chk-solo-b', score: 0.9 }, // No metadata at all
+  ])
+  assert.equal(s2.length, 1)
+  assert.equal(s2[0].chunkId, 'chk-solo-b')
+  assert.equal(s2[0].documentId, 'doc-B')
+
+  // Scenario 3: Missing documentId, with multiple matching canonical chunks (ambiguous legacy rejected)
+  const s3 = await provider.hydrateChunks([
+    { id: 'chk-shared', score: 0.9 }, // No metadata, both doc-A and doc-B have chk-shared
+  ])
+  assert.equal(s3.length, 0, 'Ambiguous legacy chunks without documentId must be dropped')
+
+  // Scenario 4: Invalid documentId format (e.g. number, boolean, object)
+  const s4 = await provider.hydrateChunks([
+    { id: 'chk-solo-b', score: 0.9, metadata: { documentId: 12345 as any, chunkId: 'chk-solo-b' } },
+  ])
+  assert.equal(s4.length, 0, 'Invalid documentId format must never fall back to legacy global lookup')
+
+  // Scenario 5: Empty documentId ("" or "   ")
+  const s5 = await provider.hydrateChunks([
+    { id: 'chk-solo-b', score: 0.9, metadata: { documentId: '', chunkId: 'chk-solo-b' } },
+    { id: 'chk-solo-b', score: 0.9, metadata: { documentId: '   ', chunkId: 'chk-solo-b' } },
+  ])
+  assert.equal(s5.length, 0, 'Empty or whitespace documentId must never fall back to legacy global lookup')
+
+  // Scenario 6: Unknown documentId ("doc-unknown")
+  const s6 = await provider.hydrateChunks([
+    { id: 'chk-solo-b', score: 0.9, metadata: { documentId: 'doc-unknown', chunkId: 'chk-solo-b' } },
+  ])
+  assert.equal(s6.length, 0, 'Unknown documentId must return empty without fallback')
+
+  // Scenario 7: Existing document ID with no matching chunk
+  const s7 = await provider.hydrateChunks([
+    { id: 'chk-nonexistent', score: 0.9, metadata: { documentId: 'doc-A', chunkId: 'chk-nonexistent' } },
+  ])
+  assert.equal(s7.length, 0, 'Non-existent chunk in existing document must return empty')
+
+  // Scenario 8: Stale document ID after document replacement (e.g. document deleted/stale)
+  provider.registerChunk({
+    chunkId: 'chk-del',
+    documentId: 'doc-failed',
+    sourceId: 'src-failed',
+    sourceTitle: 'Failed Doc',
+    canonicalUrl: 'https://example.com/fail',
+    publisher: 'Pub',
+    sourceType: 'documentation',
+    content: 'Failed doc content',
+    contentHash: 'hash-fail',
+    generation: 1,
+    activeGeneration: 1,
+    ingestionStatus: 'failed', // not completed!
+  })
+  const s8 = await provider.hydrateChunks([
+    { id: 'chk-del', score: 0.9, metadata: { documentId: 'doc-failed', chunkId: 'chk-del' } },
+  ])
+  assert.equal(s8.length, 0, 'Incomplete/failed document must not be hydrated')
+
+  // Scenario 9: Valid document ID with a chunk from a different document
+  const s9 = await provider.hydrateChunks([
+    // chk-solo-b belongs to doc-B, but metadata claims doc-A
+    { id: 'chk-solo-b', score: 0.9, metadata: { documentId: 'doc-A', chunkId: 'chk-solo-b' } },
+  ])
+  assert.equal(s9.length, 0, 'Chunk requested under incorrect document ID must not hydrate')
+
+  // Scenario 10: Duplicate canonical chunk IDs across documents
+  const s10 = await provider.hydrateChunks([
+    { id: 'doc-A:chk-shared:g1', score: 0.95, metadata: { documentId: 'doc-A', chunkId: 'chk-shared' } },
+    { id: 'doc-B:chk-shared:g1', score: 0.90, metadata: { documentId: 'doc-B', chunkId: 'chk-shared' } },
+  ])
+  assert.equal(s10.length, 2)
+  assert.equal(s10[0].documentId, 'doc-A')
+  assert.equal(s10[0].content, 'Content from Document A for shared chunk')
+  assert.equal(s10[1].documentId, 'doc-B')
+  assert.equal(s10[1].content, 'Content from Document B for shared chunk')
+
+  // Scenario 11: Missing canonical chunk metadata (inferred from vector ID)
+  // 11a: Short ID with document prefix
+  const s11a = await provider.hydrateChunks([
+    { id: 'doc-A:chk-unique-a:g1', score: 0.9 }, // no metadata, parsed from ID
+  ])
+  assert.equal(s11a.length, 1)
+  assert.equal(s11a[0].chunkId, 'chk-unique-a')
+  assert.equal(s11a[0].documentId, 'doc-A')
+
+  // 11b: Compact hashed ID without metadata.chunkId -> cannot infer canonical chunk, must drop safely
+  const s11b = await provider.hydrateChunks([
+    { id: 'doc-A.h-12345678:g1', score: 0.9 },
+  ])
+  assert.equal(s11b.length, 0, 'Compact ID without chunk metadata cannot match canonical chunk and must be dropped')
+
+  // Scenario 12: Malformed generation metadata
+  const s12 = await provider.hydrateChunks([
+    { id: 'doc-A:chk-unique-a:g1', score: 0.9, metadata: { documentId: 'doc-A', chunkId: 'chk-unique-a', generation: -1 } },
+    { id: 'doc-A:chk-unique-a:g1', score: 0.9, metadata: { documentId: 'doc-A', chunkId: 'chk-unique-a', generation: 0 } },
+    { id: 'doc-A:chk-unique-a:g1', score: 0.9, metadata: { documentId: 'doc-A', chunkId: 'chk-unique-a', generation: 1.5 } },
+    { id: 'doc-A:chk-unique-a:g1', score: 0.9, metadata: { documentId: 'doc-A', chunkId: 'chk-unique-a', generation: 'one' as any } },
+    { id: 'doc-A:chk-unique-a:g1', score: 0.9, metadata: { documentId: 'doc-A', chunkId: 'chk-unique-a', generation: NaN } },
+  ])
+  assert.equal(s12.length, 0, 'Malformed generation metadata must be rejected')
+
+  // Scenario 13: Old-generation vector returned after a newer generation is published
+  // 13a: Chunk is from old inactive generation in D1 (generation 1 while active is 2)
+  const s13a = await provider.hydrateChunks([
+    { id: 'doc-C:chk-c-old:g1', score: 0.9, metadata: { documentId: 'doc-C', chunkId: 'chk-c-old', generation: 1 } },
+  ])
+  assert.equal(s13a.length, 0, 'Old-generation chunk filtered by active_generation in D1 must not hydrate')
+
+  // 13b: Vector claims generation 1, but D1 chunk was updated to active generation 2
+  const s13b = await provider.hydrateChunks([
+    { id: 'doc-C:chk-c-active:g1', score: 0.9, metadata: { documentId: 'doc-C', chunkId: 'chk-c-active', generation: 1 } },
+  ])
+  assert.equal(s13b.length, 0, 'Vector with stale generation metadata must not hydrate active generation chunk')
+
+  // Scenario 13c: Vector with matching active generation 2 hydrates successfully
+  const s13c = await provider.hydrateChunks([
+    { id: 'doc-C:chk-c-active:g2', score: 0.9, metadata: { documentId: 'doc-C', chunkId: 'chk-c-active', generation: 2 } },
+  ])
+  assert.equal(s13c.length, 1)
+  assert.equal(s13c[0].chunkId, 'chk-c-active')
+  assert.equal(s13c[0].content, 'Active gen 2 content for Doc C')
+
+  // Phase 4.2.6.9 Scenario 14: Vector ID gen 1, D1 row gen 2, no metadata gen -> reject
+  const s14 = await provider.hydrateChunks([
+    { id: 'doc-C:chk-c-active:g1', score: 0.9 }, // Vector encodes gen 1, but D1 chunk is gen 2
+  ])
+  assert.equal(s14.length, 0, 'Vector ID gen 1 must not hydrate D1 row at gen 2 when metadata is absent')
+
+  // Phase 4.2.6.9 Scenario 15: Vector ID gen 2, D1 row gen 2, no metadata gen -> accept
+  const s15 = await provider.hydrateChunks([
+    { id: 'doc-C:chk-c-active:g2', score: 0.9 }, // Vector encodes gen 2, D1 chunk is gen 2
+  ])
+  assert.equal(s15.length, 1, 'Vector ID gen 2 matching D1 row gen 2 must be accepted without metadata')
+  assert.equal(s15[0].chunkId, 'chk-c-active')
+  assert.equal(s15[0].content, 'Active gen 2 content for Doc C')
+
+  // Phase 4.2.6.9 Scenario 16: Metadata gen 1, vector ID gen 2 contradiction -> reject
+  const s16 = await provider.hydrateChunks([
+    {
+      id: 'doc-C:chk-c-active:g2',
+      score: 0.9,
+      metadata: { documentId: 'doc-C', chunkId: 'chk-c-active', generation: 1 },
+    },
+  ])
+  assert.equal(s16.length, 0, 'Contradiction between metadata generation (1) and vector ID generation (2) must be rejected')
+
+  // Phase 4.2.6.9 Scenario 17: Invalid generation suffixes on vector IDs (:g0, :g-1, :g1.5, :gabc) -> reject
+  const s17 = await provider.hydrateChunks([
+    { id: 'doc-A:chk-unique-a:g0', score: 0.9 },
+    { id: 'doc-A:chk-unique-a:g-1', score: 0.9 },
+    { id: 'doc-A:chk-unique-a:g1.5', score: 0.9 },
+    { id: 'doc-A:chk-unique-a:gabc', score: 0.9 },
+    { id: 'chk-solo-b:g0', score: 0.9 },
+    { id: 'chk-solo-b:g-1', score: 0.9 },
+    { id: 'chk-solo-b:gabc', score: 0.9 },
+  ])
+  assert.equal(s17.length, 0, 'Invalid generation suffixes must fail closed and must not fall back to legacy bare ID lookup')
+
+  // Phase 4.2.6.9 Scenario 18: Genuinely legacy bare IDs retain safe behavior
+  // 18a: Unambiguous bare ID without metadata hydrates successfully
+  const s18a = await provider.hydrateChunks([
+    { id: 'chk-solo-b', score: 0.9 },
+  ])
+  assert.equal(s18a.length, 1, 'Unambiguous legacy bare ID must hydrate successfully')
+  assert.equal(s18a[0].chunkId, 'chk-solo-b')
+
+  // 18b: Ambiguous bare ID across documents is safely rejected
+  const s18b = await provider.hydrateChunks([
+    { id: 'chk-shared', score: 0.9 },
+  ])
+  assert.equal(s18b.length, 0, 'Ambiguous legacy bare ID without documentId metadata must be rejected')
+
+  // Phase 4.2.6.12 Scenario 19: Unsafe integer generation numbers (> Number.MAX_SAFE_INTEGER) and malformed colon structures
+  const s19a = parseVectorRecordId('doc:extra:colon:g1')
+  assert.equal(s19a.isMalformed, true, 'Multiple colons in short ID must be flagged as malformed')
+
+  const s19b = parseVectorRecordId(':leading:g1')
+  assert.equal(s19b.isMalformed, true, 'Leading colon must be flagged as malformed')
+
+  const s19c = parseVectorRecordId('trailing::g1')
+  assert.equal(s19c.isMalformed, true, 'Trailing colon must be flagged as malformed')
+
+  const s19d = parseVectorRecordId('doc-A:chk-1:g999999999999999999999999999999999999999')
+  assert.equal(s19d.isMalformed, true, 'Unsafe integer generation (> MAX_SAFE_INTEGER) must be flagged as malformed')
+
+  const s19e = await provider.hydrateChunks([
+    { id: 'doc-A:chk-unique-a:g999999999999999999999999999999999999999', score: 0.9 },
+    { id: 'doc:extra:colon:chk-unique-a:g1', score: 0.9 },
+  ])
+  assert.equal(s19e.length, 0, 'Malformed vector IDs must fail closed during hydration')
+
+  // Phase 4.2.6.12 Scenario 20: Colon in documentId partitioned into compact hash; compact IDs require canonical metadata.chunkId
+  const compactIdWithColons = buildVectorRecordId('chk-1', 1, 'doc:with:colons')
+  assert.ok(compactIdWithColons.includes('.h-'), 'documentId with colons must be partitioned into compact hash format')
+
+  const s20a = await provider.hydrateChunks([
+    { id: compactIdWithColons, score: 0.9 }, // Missing metadata.chunkId
+  ])
+  assert.equal(s20a.length, 0, 'Compact hashed ID without canonical metadata.chunkId must be safely dropped')
+})
+
+test('Phase 4.2.6.12: D1ChunkHydrationProvider real integration against Miniflare D1 database binding', async () => {
+  const miniflare = await import('miniflare')
+  const mf = new miniflare.Miniflare(miniflare.convertV4MiniflareOptions({
+    modules: true,
+    script: '',
+    d1Databases: { DB: 'disposable-hydration-db' }
+  }))
+
+  try {
+    const db = await mf.getD1Database('DB')
+
+    function splitStatements(sql: string): string[] {
+      return sql
+        .split(';')
+        .map((s) => s.trim())
+        .filter((s) => {
+          const withoutComments = s.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '').trim()
+          return withoutComments.length > 0
+        })
+    }
+
+    // Apply baseline migrations 0001 through 0005
+    for (const f of [
+      '0001_initial_knowledge_base.sql',
+      '0002_authentication.sql',
+      '0003_ingestion_locks.sql',
+      '0004_ingestion_generation_fencing.sql',
+      '0005_chunk_composite_primary_key.sql',
+    ]) {
+      const s = fs.readFileSync(path.resolve(process.cwd(), 'migrations', f), 'utf8')
+      const stmts = splitStatements(s)
+      await db.batch(stmts.map((stmt) => db.prepare(stmt)))
+    }
+
+    // Insert Document Alpha (active generation 2)
+    await db.prepare(`
+      INSERT INTO documents (
+        document_id, source_id, title, canonical_url, publisher, source_type, topics_json, licensing_tier, content_hash, ingestion_status, chunk_count, ingested_at, active_generation
+      ) VALUES (
+        'doc-alpha', 'src-1', 'Alpha Title', 'https://example.com/alpha', 'Alpha Pub', 'documentation', '["raft"]', 'open', 'h-alpha', 'completed', 2, 1000, 2
+      );
+    `).run()
+
+    // Chunks for Document Alpha:
+    // chk-alpha-active: active gen 2
+    // chk-alpha-old: stale gen 1 (inactive!)
+    await db.prepare(`
+      INSERT INTO chunks (
+        chunk_id, document_id, source_id, source_title, section_title, section_hierarchy_json, page_number, topics_json, content, content_hash, char_count, embedding_model, vector_dimensions, ingested_at, generation
+      ) VALUES (
+        'chk-alpha-active', 'doc-alpha', 'src-1', 'Alpha Title', 'Active Sec', '["Root", "Sec"]', 1, '["raft"]', 'Active Alpha Content', 'h-a-active', 20, 'model', 768, 1000, 2
+      );
+    `).run()
+
+    await db.prepare(`
+      INSERT INTO chunks (
+        chunk_id, document_id, source_id, source_title, section_title, section_hierarchy_json, page_number, topics_json, content, content_hash, char_count, embedding_model, vector_dimensions, ingested_at, generation
+      ) VALUES (
+        'chk-alpha-old', 'doc-alpha', 'src-1', 'Alpha Title', 'Old Sec', '["Root"]', 1, '["raft"]', 'Old Alpha Content', 'h-a-old', 17, 'model', 768, 1000, 1
+      );
+    `).run()
+
+    // Insert Document Beta (active generation 1)
+    await db.prepare(`
+      INSERT INTO documents (
+        document_id, source_id, title, canonical_url, publisher, source_type, topics_json, licensing_tier, content_hash, ingestion_status, chunk_count, ingested_at, active_generation
+      ) VALUES (
+        'doc-beta', 'src-2', 'Beta Title', 'https://example.com/beta', 'Beta Pub', 'whitepaper', '["paxos"]', 'open', 'h-beta', 'completed', 1, 1000, 1
+      );
+    `).run()
+
+    await db.prepare(`
+      INSERT INTO chunks (
+        chunk_id, document_id, source_id, source_title, section_title, section_hierarchy_json, page_number, topics_json, content, content_hash, char_count, embedding_model, vector_dimensions, ingested_at, generation
+      ) VALUES (
+        'chk-beta-unique', 'doc-beta', 'src-2', 'Beta Title', 'Beta Sec', '["Root"]', 1, '["paxos"]', 'Beta Unique Content', 'h-b-unique', 19, 'model', 768, 1000, 1
+      );
+    `).run()
+
+    // Instantiate D1ChunkHydrationProvider with native Miniflare D1 database binding
+    const provider = new D1ChunkHydrationProvider({ binding: db })
+
+    // Test Case 1: Hydrate active generation document-scoped vector
+    const results1 = await provider.hydrateChunks([
+      { id: 'doc-alpha:chk-alpha-active:g2', score: 0.95 },
+    ])
+    assert.equal(results1.length, 1)
+    assert.equal(results1[0].chunkId, 'chk-alpha-active')
+    assert.equal(results1[0].documentId, 'doc-alpha')
+    assert.equal(results1[0].content, 'Active Alpha Content')
+    assert.equal(results1[0].rank, 1)
+
+    // Test Case 2: Inactive old generation vector (c.generation != d.active_generation in D1) must be dropped
+    const results2 = await provider.hydrateChunks([
+      { id: 'doc-alpha:chk-alpha-old:g1', score: 0.9 },
+    ])
+    assert.equal(results2.length, 0, 'Inactive generation chunk must be filtered out by D1 SQL query')
+
+    // Test Case 3: Mixed batch preserving exact vector score ranking
+    const results3 = await provider.hydrateChunks([
+      { id: 'doc-beta:chk-beta-unique:g1', score: 0.99 },
+      { id: 'doc-alpha:chk-alpha-active:g2', score: 0.88 },
+      { id: 'doc-alpha:chk-alpha-old:g1', score: 0.77 }, // should be dropped
+    ])
+    assert.equal(results3.length, 2)
+    assert.equal(results3[0].chunkId, 'chk-beta-unique')
+    assert.equal(results3[0].rank, 1)
+    assert.equal(results3[0].score, 0.99)
+    assert.equal(results3[1].chunkId, 'chk-alpha-active')
+    assert.equal(results3[1].rank, 2)
+    assert.equal(results3[1].score, 0.88)
+  } finally {
+    await mf.dispose()
   }
 })
