@@ -67,9 +67,8 @@ export class InvalidGenerationError extends Error {
 export function validateGeneration(generation: unknown): number {
   if (
     typeof generation !== 'number' ||
-    !Number.isInteger(generation) ||
-    generation <= 0 ||
-    !Number.isFinite(generation)
+    !Number.isSafeInteger(generation) ||
+    generation <= 0
   ) {
     throw new InvalidGenerationError(
       `Invalid generation '${String(generation)}': generation must be a strictly positive integer.`
@@ -119,6 +118,12 @@ export function buildVectorRecordId(
     throw new Error(`Invalid chunkId '${String(chunkId)}': chunkId must be a non-empty string.`)
   }
 
+  if (documentId !== undefined) {
+    if (typeof documentId !== 'string' || documentId.trim().length === 0) {
+      throw new Error(`Invalid documentId '${String(documentId)}': documentId must be a non-empty string.`)
+    }
+  }
+
   const suffix = `:g${generation}`
   const suffixBytes = getUtf8ByteLength(suffix)
   const fullIdentity = documentId ? `${documentId}:${chunkId}` : chunkId
@@ -128,10 +133,20 @@ export function buildVectorRecordId(
   // and contains strictly supported Vectorize characters [a-zA-Z0-9_.:-].
   // To ensure short and compact formats cannot collide, any identity containing
   // the compact marker '.h-' is structurally partitioned into Case B.
+  // Furthermore, if documentId or chunkId contains colons (which would make short format
+  // delimiter parsing ambiguous), it is safely partitioned into Case B (compact hash).
   const isCompactSignature = fullIdentity.includes('.h-')
   const hasSafeChars = SAFE_VECTOR_ID_REGEX.test(fullIdentity)
+  const hasColonInDocId = documentId ? documentId.includes(':') : false
+  const hasColonInChunkId = chunkId.includes(':')
 
-  if (hasSafeChars && !isCompactSignature && fullIdentityBytes + suffixBytes <= 64) {
+  if (
+    hasSafeChars &&
+    !isCompactSignature &&
+    !hasColonInDocId &&
+    !hasColonInChunkId &&
+    fullIdentityBytes + suffixBytes <= 64
+  ) {
     return `${fullIdentity}${suffix}`
   }
 
@@ -159,13 +174,19 @@ export function parseChunkIdFromVectorId(vectorId: string): string {
   const idx = vectorId.lastIndexOf(marker)
   if (idx !== -1 && idx > 0) {
     const suffix = vectorId.slice(idx + marker.length)
-    if (/^\d+$/.test(suffix)) {
-      let stripped = vectorId.slice(0, idx)
-      const colonIdx = stripped.indexOf(':')
-      if (colonIdx !== -1 && colonIdx > 0 && stripped.startsWith('doc-')) {
-        stripped = stripped.slice(colonIdx + 1)
+    if (/^[1-9]\d*$/.test(suffix)) {
+      const gen = parseInt(suffix, 10)
+      if (Number.isSafeInteger(gen) && gen > 0) {
+        const stripped = vectorId.slice(0, idx)
+        if (!stripped.includes('.h-')) {
+          const firstColon = stripped.indexOf(':')
+          const lastColon = stripped.lastIndexOf(':')
+          if (firstColon !== -1 && firstColon === lastColon && firstColon > 0 && firstColon < stripped.length - 1) {
+            return stripped.slice(firstColon + 1)
+          }
+        }
+        return stripped
       }
-      return stripped
     }
   }
   return vectorId
@@ -256,6 +277,34 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }
 
     return found
+  }
+
+  /**
+   * Discovers canonical chunk IDs that are actively referenced by at least one
+   * completed document generation in D1.
+   */
+  async getActiveCompletedChunkReferences(chunkIds: readonly string[]): Promise<Set<string>> {
+    const activeRefs = new Set<string>()
+    if (chunkIds.length === 0) return activeRefs
+
+    const uniqueIds = [...new Set(chunkIds)]
+    for (let i = 0; i < uniqueIds.length; i += 50) {
+      const slice = uniqueIds.slice(i, i + 50)
+      const placeholders = slice.map(() => '?').join(', ')
+      const activeRows = await this.executeD1Query<{ readonly chunk_id: string }>(
+        `SELECT DISTINCT c.chunk_id
+         FROM chunks c
+         JOIN documents d ON c.document_id = d.document_id
+         WHERE c.chunk_id IN (${placeholders})
+           AND d.ingestion_status = 'completed'
+           AND c.generation = d.active_generation;`,
+        slice
+      )
+      for (const r of activeRows) {
+        activeRefs.add(r.chunk_id)
+      }
+    }
+    return activeRefs
   }
 
   async reconcileChunks(chunks: readonly IngestionChunk[]): Promise<ChunkReconciliationReport> {
@@ -908,21 +957,11 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
           await this.assertRemoteLeaseOwnership()
           let safeToDeleteChunkIds = newlyCreatedChunkIds
           try {
-            const activeRefs = new Set<string>()
-            for (let i = 0; i < newlyCreatedChunkIds.length; i += 50) {
-              const slice = newlyCreatedChunkIds.slice(i, i + 50)
-              const placeholders = slice.map(() => '?').join(', ')
-              const activeRows = await this.executeD1Query<{ readonly chunk_id: string }>(
-                `SELECT DISTINCT c.chunk_id FROM chunks c JOIN documents d ON c.document_id = d.document_id WHERE c.chunk_id IN (${placeholders}) AND d.ingestion_status = 'completed';`,
-                slice
-              )
-              for (const r of activeRows) {
-                activeRefs.add(r.chunk_id)
-              }
-            }
+            const activeRefs = await this.getActiveCompletedChunkReferences(newlyCreatedChunkIds)
             safeToDeleteChunkIds = newlyCreatedChunkIds.filter((id) => !activeRefs.has(id))
           } catch {
-            // If query fails, fall back to newlyCreatedChunkIds
+            // If reference check fails, fall back to empty to prevent collateral deletion
+            safeToDeleteChunkIds = []
           }
 
           if (safeToDeleteChunkIds.length > 0) {
@@ -1129,47 +1168,95 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       try {
         await this.assertRemoteLeaseOwnership()
 
-        const staleVectorIds = lease
-          ? staleIds.flatMap((id) => {
-              const ids: string[] = []
-              if (
-                typeof previousActiveGeneration === 'number' &&
-                Number.isInteger(previousActiveGeneration) &&
-                previousActiveGeneration > 0
-              ) {
-                ids.push(buildVectorRecordId(id, previousActiveGeneration, documentId))
-                ids.push(buildVectorRecordId(id, previousActiveGeneration))
-              }
-              ids.push(id)
-              return ids
-            })
-          : staleIds
-
-        const deleteRes = await this.deleteVectorizeRecords(staleVectorIds)
-        for (const mutId of deleteRes.mutationIds) {
-          await this.waitForMutation(mutId)
-          confirmedMutationIds.push(mutId)
-        }
-
+        // 1. Perform D1 stale chunk deletion FIRST
         const pruneLease = this.getActiveLease()
-        const pruneNow = Date.now()
         for (let i = 0; i < staleIds.length; i += 50) {
           const slice = staleIds.slice(i, i + 50)
           const placeholders = slice.map(() => '?').join(', ')
           if (pruneLease) {
-            await this.executeD1Query(
-              `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? AND EXISTS (SELECT 1 FROM ingestion_locks WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?);`,
-              [...slice, documentId, pruneLease.lockId, pruneLease.ownerId, pruneLease.generation, pruneNow]
+            const deleteSql = `
+              DELETE FROM chunks
+              WHERE chunk_id IN (${placeholders})
+                AND document_id = ?
+                AND generation != ?
+                AND generation != (SELECT COALESCE(active_generation, 0) FROM documents WHERE document_id = ?)
+                AND EXISTS (
+                  SELECT 1 FROM ingestion_locks
+                  WHERE lock_id = ? AND owner_id = ? AND generation = ?
+                    AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
+                )
+              RETURNING chunk_id;
+            `
+            const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
+              deleteSql,
+              [
+                ...slice,
+                documentId,
+                currentGen,
+                documentId,
+                pruneLease.lockId,
+                pruneLease.ownerId,
+                pruneLease.generation,
+                Date.now(),
+              ]
             )
+
+            // Validate lease ownership independently of the affected-row count:
+            // A lost, expired, or superseded lease must fail closed before any subsequent destructive Vectorize operation.
+            // A valid lease with zero matching rows is an idempotent no-op (e.g. rows already deleted or active).
+            await this.assertRemoteLeaseOwnership()
+
+            staleChunksPruned += deletedRows.length
           } else {
-            await this.executeD1Query(
-              `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ?;`,
+            const deleteSql = `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? RETURNING chunk_id;`
+            const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
+              deleteSql,
               [...slice, documentId]
             )
+            staleChunksPruned += deletedRows.length
           }
         }
-        staleChunksPruned = staleIds.length
+
+        // 2. Determine vector IDs to delete (applicable to both lease-enabled and no-lease paths):
+        // Document-scoped generation IDs only: never generate or delete document-less generation vector IDs
+        const generationVectorIds: string[] = []
+        if (
+          typeof previousActiveGeneration === 'number' &&
+          Number.isSafeInteger(previousActiveGeneration) &&
+          previousActiveGeneration > 0
+        ) {
+          for (const id of staleIds) {
+            generationVectorIds.push(buildVectorRecordId(id, previousActiveGeneration, documentId))
+          }
+        }
+
+        // Bare legacy vector IDs: only delete if NO completed document actively references the canonical chunk ID in D1
+        let safeBareVectorIds: string[] = []
+        try {
+          const activeRefs = await this.getActiveCompletedChunkReferences(staleIds)
+          safeBareVectorIds = staleIds.filter((id) => !activeRefs.has(id))
+        } catch {
+          // If reference lookup fails, fail closed: do not delete bare vector IDs
+          safeBareVectorIds = []
+        }
+
+        const staleVectorIds = [...new Set([...generationVectorIds, ...safeBareVectorIds])]
+
+        // 3. Destructive Vectorize deletion only occurs after D1 deletion succeeds and lease ownership is verified
+        if (staleVectorIds.length > 0) {
+          this.assertLeaseOwnership()
+          await this.assertRemoteLeaseOwnership()
+
+          const deleteRes = await this.deleteVectorizeRecords(staleVectorIds)
+          for (const mutId of deleteRes.mutationIds) {
+            await this.waitForMutation(mutId)
+            confirmedMutationIds.push(mutId)
+          }
+        }
       } catch (pruneErr) {
+        if (pruneErr instanceof LockLostError) {
+          throw pruneErr
+        }
         const pruneMsg = `Post-commit stale chunk pruning failed: ${pruneErr instanceof Error ? pruneErr.message : String(pruneErr)}`
         console.error(pruneMsg)
         throw new Error(pruneMsg)
@@ -1232,12 +1319,14 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
          INNER JOIN documents d ON c.document_id = d.document_id
          WHERE d.ingestion_status = 'completed'
            AND c.generation != d.active_generation
-           AND c.document_id = ?;`
+           AND c.document_id = ?
+         LIMIT 500;`
       : `SELECT c.chunk_id, c.document_id, c.generation, d.active_generation
          FROM chunks c
          INNER JOIN documents d ON c.document_id = d.document_id
          WHERE d.ingestion_status = 'completed'
-           AND c.generation != d.active_generation;`
+           AND c.generation != d.active_generation
+         LIMIT 500;`
 
     const params = documentId ? [documentId] : []
     const orphans = await this.executeD1Query<OrphanRow>(sql, params)
@@ -1247,17 +1336,36 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }
 
     // 1. Delete orphaned vectors from Vectorize
-    const vectorIdsToDelete = orphans.flatMap((o) => {
-      const ids: string[] = []
-      if (typeof o.generation === 'number' && Number.isInteger(o.generation) && o.generation > 0) {
-        ids.push(buildVectorRecordId(o.chunk_id, o.generation, o.document_id))
-        ids.push(buildVectorRecordId(o.chunk_id, o.generation))
+    // Generation-specific IDs are isolated to this specific generation and cannot collide with newer generations.
+    // Bare chunk IDs are only deleted if NO completed document actively references them in D1.
+    const generationVectorIds: string[] = []
+    const bareChunkIdsToCheck: string[] = []
+
+    for (const o of orphans) {
+      if (typeof o.generation === 'number' && Number.isSafeInteger(o.generation) && o.generation > 0) {
+        // Document-scoped vector IDs only: never generate or delete document-less generation vector IDs
+        // during cleanup, as canonical chunk IDs can collide across distinct documents.
+        generationVectorIds.push(buildVectorRecordId(o.chunk_id, o.generation, o.document_id))
       }
-      ids.push(o.chunk_id)
-      return ids
-    })
+      bareChunkIdsToCheck.push(o.chunk_id)
+    }
+
+    // Filter bare IDs against active D1 completed references to prevent collateral deletion
+    let safeBareVectorIds: string[] = []
+    if (bareChunkIdsToCheck.length > 0) {
+      try {
+        const activeRefs = await this.getActiveCompletedChunkReferences(bareChunkIdsToCheck)
+        safeBareVectorIds = [...new Set(bareChunkIdsToCheck)].filter((id) => !activeRefs.has(id))
+      } catch {
+        safeBareVectorIds = []
+      }
+    }
+
+    const vectorIdsToDelete = [...new Set([...generationVectorIds, ...safeBareVectorIds])]
 
     if (vectorIdsToDelete.length > 0) {
+      this.assertLeaseOwnership()
+      await this.assertRemoteLeaseOwnership()
       const deleteRes = await this.deleteVectorizeRecords(vectorIdsToDelete)
       for (const mutId of deleteRes.mutationIds) {
         await this.waitForMutation(mutId)
@@ -1266,7 +1374,6 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
     // 2. Delete orphaned chunk rows from D1, grouped by document_id to guarantee document isolation
     let prunedCount = 0
-    const now = Date.now()
 
     // Group orphans by document_id to ensure deletions are strictly scoped to the correct document
     const orphansByDoc = new Map<string, string[]>()
@@ -1278,30 +1385,37 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
     for (const [docId, docChunkIds] of orphansByDoc) {
       for (let i = 0; i < docChunkIds.length; i += 50) {
+        this.assertLeaseOwnership()
+        await this.assertRemoteLeaseOwnership()
         const slice = docChunkIds.slice(i, i + 50)
         const placeholders = slice.map(() => '?').join(', ')
         if (lease) {
-          await this.executeD1Query(
+          const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
             `DELETE FROM chunks
              WHERE document_id = ?
                AND chunk_id IN (${placeholders})
                AND generation != (SELECT active_generation FROM documents WHERE document_id = ?)
                AND EXISTS (
                  SELECT 1 FROM ingestion_locks
-                 WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
-               );`,
-            [docId, ...slice, docId, lease.lockId, lease.ownerId, lease.generation, now]
+                 WHERE lock_id = ? AND owner_id = ? AND generation = ?
+                   AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
+               )
+             RETURNING chunk_id;`,
+            [docId, ...slice, docId, lease.lockId, lease.ownerId, lease.generation, Date.now()]
           )
+          await this.assertRemoteLeaseOwnership()
+          prunedCount += deletedRows.length
         } else {
-          await this.executeD1Query(
+          const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
             `DELETE FROM chunks
              WHERE document_id = ?
                AND chunk_id IN (${placeholders})
-               AND generation != (SELECT active_generation FROM documents WHERE document_id = ?);`,
+               AND generation != (SELECT active_generation FROM documents WHERE document_id = ?)
+             RETURNING chunk_id;`,
             [docId, ...slice, docId]
           )
+          prunedCount += deletedRows.length
         }
-        prunedCount += slice.length
       }
     }
 
@@ -1756,6 +1870,21 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
       }
     }
     return found
+  }
+
+  /**
+   * Discovers canonical chunk IDs that are actively referenced by at least one
+   * completed document generation in memory.
+   */
+  async getActiveCompletedChunkReferences(chunkIds: readonly string[]): Promise<Set<string>> {
+    const activeRefs = new Set<string>()
+    const targetSet = new Set(chunkIds)
+    for (const chunk of this.savedChunks) {
+      if (targetSet.has(chunk.chunkId) && this.documentStatuses.get(chunk.documentId) === 'completed') {
+        activeRefs.add(chunk.chunkId)
+      }
+    }
+    return activeRefs
   }
 
   async reconcileChunks(chunks: readonly IngestionChunk[]): Promise<ChunkReconciliationReport> {
