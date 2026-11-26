@@ -41,6 +41,11 @@ export function parseSourceDocument(input: RawSourceInput): ParsedDocument {
   const sections = extractSections(normalizedText, source.title)
   const contentHash = computeSha256(normalizedText)
   const documentId = `doc-${source.id.replace(/^src-/, '')}`
+  if (/:/.test(documentId) || /:/.test(source.id)) {
+    throw new Error(
+      `Invalid source ID '${source.id}': source IDs and document IDs must not contain colons.`
+    )
+  }
 
   return {
     documentId,
