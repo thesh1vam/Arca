@@ -1,5 +1,5 @@
 -- ==============================================================================
--- Arca Phase 4.2.6.6 / 4.2.6.7 — Chunk Composite Primary Key & Identity Isolation
+-- Arca Phase 4.2.6.6 / 4.2.6.7 / 4.2.6.8 — Chunk Composite Primary Key & Identity Isolation
 -- ==============================================================================
 -- Transitions chunks table from single-column PRIMARY KEY (chunk_id) to composite
 -- PRIMARY KEY (document_id, chunk_id).
@@ -11,15 +11,17 @@
 -- - A single document cannot contain duplicate canonical chunk IDs
 -- - Preserves foreign key to documents(document_id) ON DELETE CASCADE
 -- - Preserves all existing indexes and generation fencing columns
+-- - SQLite 12-step table rebuild compliance: PRAGMA defer_foreign_keys = ON inside transaction,
+--   and PRAGMA foreign_key_check verified before batch commit
 --
 -- DO NOT execute this migration directly against local or remote databases.
 -- ==============================================================================
 
-PRAGMA foreign_keys = OFF;
+PRAGMA defer_foreign_keys = ON;
 
-BEGIN TRANSACTION;
+DROP TABLE IF EXISTS chunks_new;
 
-CREATE TABLE IF NOT EXISTS chunks_new (
+CREATE TABLE chunks_new (
   chunk_id TEXT NOT NULL,
   document_id TEXT NOT NULL,
   source_id TEXT NOT NULL,
@@ -87,7 +89,13 @@ CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_hash ON chunks(content_hash);
 CREATE INDEX IF NOT EXISTS idx_chunks_doc_gen ON chunks(document_id, generation);
 
-COMMIT;
-
-PRAGMA foreign_keys = ON;
-PRAGMA foreign_key_check;
+-- SQLite 12-step rebuild verification: enforce foreign keys natively before commit.
+-- If any foreign-key violations exist, this assertion table check fails visibly,
+-- preventing batch completion and triggering automatic transaction rollback.
+DROP TABLE IF EXISTS _fk_check_assertion;
+CREATE TABLE _fk_check_assertion (
+  violations INTEGER CHECK(violations = 0)
+);
+INSERT INTO _fk_check_assertion (violations)
+SELECT COUNT(*) FROM pragma_foreign_key_check('chunks');
+DROP TABLE _fk_check_assertion;
