@@ -159,8 +159,9 @@ export function buildVectorRecordId(
   const fixedLen = 3 + 32 + suffixBytes
   const maxPrefixLen = Math.max(0, 64 - fixedLen)
 
-  // Sanitize prefix to strictly supported characters and clamp to maxPrefixLen
-  const safePrefix = chunkId.replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, maxPrefixLen)
+  // Sanitize prefix to strictly supported characters and clamp to maxPrefixLen.
+  // Colons and dots are stripped to eliminate ambiguity with delimiters and the .h- marker.
+  const safePrefix = chunkId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxPrefixLen)
 
   return `${safePrefix}.h-${hash.slice(0, 32)}${suffix}`
 }
@@ -478,7 +479,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (
           SELECT 1 FROM ingestion_locks
-          WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+          WHERE lock_id = ? AND owner_id = ? AND generation = ?
+            AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
         )
         ON CONFLICT(document_id) DO UPDATE SET
           title = excluded.title,
@@ -503,7 +505,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
           END
         WHERE EXISTS (
           SELECT 1 FROM ingestion_locks
-          WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+          WHERE lock_id = ? AND owner_id = ? AND generation = ?
+            AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
         )
         RETURNING document_id;
       `
@@ -588,7 +591,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
   ): Promise<void> {
     this.assertLeaseOwnership()
     const lease = this.getActiveLease()
-    const genToSet = targetGeneration ?? (lease ? lease.generation : 1)
+    const genToSet = validateGeneration(targetGeneration ?? (lease ? lease.generation : 1))
     if (lease) {
       const now = Date.now()
       const sql = `
@@ -599,7 +602,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         WHERE document_id = ?
           AND EXISTS (
             SELECT 1 FROM ingestion_locks
-            WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+            WHERE lock_id = ? AND owner_id = ? AND generation = ?
+              AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
           )
         RETURNING document_id;
       `
@@ -618,8 +622,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         )
       }
     } else {
-      const sql = `UPDATE documents SET ingestion_status = 'completed', chunk_count = ?, active_generation = ? WHERE document_id = ?;`
-      await this.executeD1Query(sql, [chunkCount, genToSet, documentId])
+      const sql = `UPDATE documents SET ingestion_status = 'completed', chunk_count = ?, active_generation = ? WHERE document_id = ? AND (active_generation IS NULL OR active_generation <= ?);`
+      await this.executeD1Query(sql, [chunkCount, genToSet, documentId, genToSet])
     }
   }
 
@@ -634,7 +638,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         WHERE document_id = ?
           AND EXISTS (
             SELECT 1 FROM ingestion_locks
-            WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+            WHERE lock_id = ? AND owner_id = ? AND generation = ?
+              AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
           )
         RETURNING document_id;
       `
@@ -664,7 +669,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
   ): Promise<StorageSaveResult> {
     this.assertLeaseOwnership()
     const lease = this.getActiveLease()
-    const currentGen = lease ? validateGeneration(lease.generation) : 1
+    let currentGen = lease ? validateGeneration(lease.generation) : 1
 
     if (chunks.length !== vectors.length) {
       throw new Error(
@@ -700,6 +705,14 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         }
       } catch {
         previousActiveGeneration = 1
+      }
+      if (!lease && typeof previousActiveGeneration === 'number' && Number.isSafeInteger(previousActiveGeneration) && previousActiveGeneration > 0) {
+        if (previousActiveGeneration >= Number.MAX_SAFE_INTEGER) {
+          throw new RangeError(
+            `Cannot advance generation for document '${documentId}': active_generation ${previousActiveGeneration} reached MAX_SAFE_INTEGER.`
+          )
+        }
+        currentGen = previousActiveGeneration + 1
       }
     }
 
@@ -838,7 +851,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE EXISTS (
         SELECT 1 FROM ingestion_locks
-        WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+        WHERE lock_id = ? AND owner_id = ? AND generation = ?
+          AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
       )
       ON CONFLICT(document_id, chunk_id) DO UPDATE SET
         section_title = excluded.section_title,
@@ -852,7 +866,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
         generation = excluded.generation
       WHERE EXISTS (
         SELECT 1 FROM ingestion_locks
-        WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+        WHERE lock_id = ? AND owner_id = ? AND generation = ?
+          AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
       )
       RETURNING chunk_id;
     `
@@ -991,7 +1006,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
             const placeholders = slice.map(() => '?').join(', ')
             if (compLease) {
               await this.executeD1Query(
-                `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? AND EXISTS (SELECT 1 FROM ingestion_locks WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?);`,
+                `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? AND EXISTS (SELECT 1 FROM ingestion_locks WHERE lock_id = ? AND owner_id = ? AND generation = ? AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?));`,
                 [...slice, documentId, compLease.lockId, compLease.ownerId, compLease.generation, compNow]
               )
             } else {
@@ -1115,7 +1130,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
     const validChunkIds = new Set(
       allDocumentChunkIds ??
-        (chunks.length > 0 ? chunks.map((c) => c.chunkId) : [...existingChunkIds])
+      (chunks.length > 0 ? chunks.map((c) => c.chunkId) : [...existingChunkIds])
     )
     const validChunkIdsList = Array.from(validChunkIds)
 
@@ -1134,7 +1149,8 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
               AND chunk_id IN (${placeholders})
               AND EXISTS (
                 SELECT 1 FROM ingestion_locks
-                WHERE lock_id = ? AND owner_id = ? AND generation = ? AND expires_at >= ?
+                WHERE lock_id = ? AND owner_id = ? AND generation = ?
+                  AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
               )
             RETURNING chunk_id;
           `
@@ -1167,27 +1183,19 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
       try {
         await this.assertRemoteLeaseOwnership()
+        const pruneLease = this.getActiveLease()
 
         // 1. Perform D1 stale chunk deletion FIRST
-        const pruneLease = this.getActiveLease()
+        // Using RETURNING chunk_id, generation so D1 authoritatively reports which rows were deleted
+        const deletedChunks: Array<{ readonly chunk_id: string; readonly generation?: number }> = []
+
         for (let i = 0; i < staleIds.length; i += 50) {
           const slice = staleIds.slice(i, i + 50)
           const placeholders = slice.map(() => '?').join(', ')
           if (pruneLease) {
-            const deleteSql = `
-              DELETE FROM chunks
-              WHERE chunk_id IN (${placeholders})
-                AND document_id = ?
-                AND generation != ?
-                AND generation != (SELECT COALESCE(active_generation, 0) FROM documents WHERE document_id = ?)
-                AND EXISTS (
-                  SELECT 1 FROM ingestion_locks
-                  WHERE lock_id = ? AND owner_id = ? AND generation = ?
-                    AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
-                )
-              RETURNING chunk_id;
-            `
-            const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
+            const nowMs = Date.now()
+            const deleteSql = `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? AND generation != ? AND generation != (SELECT COALESCE(active_generation, 0) FROM documents WHERE document_id = ?) AND EXISTS (SELECT 1 FROM ingestion_locks WHERE lock_id = ? AND owner_id = ? AND generation = ? AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)) RETURNING chunk_id, generation;`
+            const rows = await this.executeD1Query<{ readonly chunk_id: string; readonly generation?: number }>(
               deleteSql,
               [
                 ...slice,
@@ -1197,47 +1205,120 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
                 pruneLease.lockId,
                 pruneLease.ownerId,
                 pruneLease.generation,
-                Date.now(),
+                nowMs,
               ]
             )
-
-            // Validate lease ownership independently of the affected-row count:
-            // A lost, expired, or superseded lease must fail closed before any subsequent destructive Vectorize operation.
-            // A valid lease with zero matching rows is an idempotent no-op (e.g. rows already deleted or active).
-            await this.assertRemoteLeaseOwnership()
-
-            staleChunksPruned += deletedRows.length
+            deletedChunks.push(...rows)
           } else {
-            const deleteSql = `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? RETURNING chunk_id;`
-            const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
+            const deleteSql = `DELETE FROM chunks WHERE chunk_id IN (${placeholders}) AND document_id = ? AND generation != ? AND generation != (SELECT COALESCE(active_generation, 0) FROM documents WHERE document_id = ?) RETURNING chunk_id, generation;`
+            const rows = await this.executeD1Query<{ readonly chunk_id: string; readonly generation?: number }>(
               deleteSql,
-              [...slice, documentId]
+              [...slice, documentId, currentGen, documentId]
             )
-            staleChunksPruned += deletedRows.length
+            deletedChunks.push(...rows)
           }
         }
 
-        // 2. Determine vector IDs to delete (applicable to both lease-enabled and no-lease paths):
-        // Document-scoped generation IDs only: never generate or delete document-less generation vector IDs
+        // Validate lease ownership independently of the affected-row count:
+        // A lost, expired, or superseded lease must fail closed before any subsequent destructive Vectorize operation.
+        if (pruneLease) {
+          await this.assertRemoteLeaseOwnership()
+        }
+
+        staleChunksPruned += deletedChunks.length
+
+        // 2. Authoritative Vector Deletion Eligibility Decision
+        // Distinguish:
+        // - Rows successfully deleted by this operation (in deletedChunks)
+        // - Rows retained because they are active (queried from D1)
+        // - Rows retained because ownership or generation validation failed
+        // - Already-absent rows (not found in D1)
+        const deletedChunkIdSet = new Set(deletedChunks.map((r) => r.chunk_id))
+        const unreturnedIds = staleIds.filter((id) => !deletedChunkIdSet.has(id))
+
+        const activeRetainedIds = new Set<string>()
+        const alreadyAbsentIds = new Set<string>()
+
+        if (unreturnedIds.length > 0) {
+          for (let i = 0; i < unreturnedIds.length; i += 50) {
+            const slice = unreturnedIds.slice(i, i + 50)
+            const placeholders = slice.map(() => '?').join(', ')
+            const checkSql = `SELECT c.chunk_id, c.generation, (SELECT active_generation FROM documents WHERE document_id = ?) AS active_generation, (SELECT ingestion_status FROM documents WHERE document_id = ?) AS ingestion_status FROM chunks c WHERE c.document_id = ? AND c.chunk_id IN (${placeholders});`
+            const existingRows = await this.executeD1Query<{
+              readonly chunk_id: string
+              readonly generation: number
+              readonly active_generation: number | null
+              readonly ingestion_status: string | null
+            }>(checkSql, [documentId, documentId, documentId, ...slice])
+
+            const foundMap = new Map(existingRows.map((r) => [r.chunk_id, r]))
+
+            for (const id of slice) {
+              const row = foundMap.get(id)
+              if (row) {
+                const isActive =
+                  row.ingestion_status === 'completed' &&
+                  row.active_generation !== null &&
+                  row.generation === row.active_generation
+                const isCurrent = row.generation === currentGen
+
+                if (isActive || isCurrent) {
+                  // Retained because it is active in D1. Under NO circumstance delete its vector!
+                  activeRetainedIds.add(id)
+                } else {
+                  // Retained because lease or ownership validation failed in D1 during DELETE
+                  if (pruneLease) {
+                    await this.assertRemoteLeaseOwnership()
+                  }
+                  // If we didn't throw, fail closed: do not authorize deletion
+                  activeRetainedIds.add(id)
+                }
+              } else {
+                alreadyAbsentIds.add(id)
+              }
+            }
+          }
+        }
+
+        // Determine vector IDs to delete
         const generationVectorIds: string[] = []
-        if (
-          typeof previousActiveGeneration === 'number' &&
-          Number.isSafeInteger(previousActiveGeneration) &&
-          previousActiveGeneration > 0
-        ) {
-          for (const id of staleIds) {
-            generationVectorIds.push(buildVectorRecordId(id, previousActiveGeneration, documentId))
-          }
+        const bareChunkIdsToDelete: string[] = []
+
+        // A. Vector IDs for chunks actually deleted by this operation:
+        for (const r of deletedChunks) {
+          const gen =
+            typeof r.generation === 'number' && Number.isSafeInteger(r.generation) && r.generation > 0
+              ? r.generation
+              : typeof previousActiveGeneration === 'number' &&
+                Number.isSafeInteger(previousActiveGeneration) &&
+                previousActiveGeneration > 0
+              ? previousActiveGeneration
+              : currentGen > 1
+              ? currentGen - 1
+              : 1
+
+          generationVectorIds.push(buildVectorRecordId(r.chunk_id, gen, documentId))
+          bareChunkIdsToDelete.push(r.chunk_id)
         }
 
-        // Bare legacy vector IDs: only delete if NO completed document actively references the canonical chunk ID in D1
+        // B. Chunks already absent from D1 prior to deletion (State 4):
+        // An absent D1 row does not prove its Vectorize record is stale, and its authoritative
+        // generation cannot be established from D1. Under Phase 4.2.6.14 Priority 3 ("Never
+        // misinterpret missing D1 rows as proof of stale Vectorize data"), already-absent rows
+        // are strictly PRESERVED in Vectorize rather than guessing a generation or authorizing
+        // deletion. They remain harmlessly unhydrated because retrieval strictly requires
+        // c.generation = d.active_generation in D1.
+
+        // Bare legacy vector IDs: only delete if NO completed document actively references the canonical chunk ID
         let safeBareVectorIds: string[] = []
-        try {
-          const activeRefs = await this.getActiveCompletedChunkReferences(staleIds)
-          safeBareVectorIds = staleIds.filter((id) => !activeRefs.has(id))
-        } catch {
-          // If reference lookup fails, fail closed: do not delete bare vector IDs
-          safeBareVectorIds = []
+        if (bareChunkIdsToDelete.length > 0) {
+          try {
+            const activeRefs = await this.getActiveCompletedChunkReferences(bareChunkIdsToDelete)
+            safeBareVectorIds = [...new Set(bareChunkIdsToDelete)].filter((id) => !activeRefs.has(id))
+          } catch {
+            // If reference lookup fails, fail closed: do not delete bare vector IDs
+            safeBareVectorIds = []
+          }
         }
 
         const staleVectorIds = [...new Set([...generationVectorIds, ...safeBareVectorIds])]
@@ -1249,7 +1330,11 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
 
           const deleteRes = await this.deleteVectorizeRecords(staleVectorIds)
           for (const mutId of deleteRes.mutationIds) {
+            this.assertLeaseOwnership()
+            await this.assertRemoteLeaseOwnership()
             await this.waitForMutation(mutId)
+            this.assertLeaseOwnership()
+            await this.assertRemoteLeaseOwnership()
             confirmedMutationIds.push(mutId)
           }
         }
@@ -1335,19 +1420,66 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       return { prunedChunks: 0 }
     }
 
-    // 1. Delete orphaned vectors from Vectorize
-    // Generation-specific IDs are isolated to this specific generation and cannot collide with newer generations.
-    // Bare chunk IDs are only deleted if NO completed document actively references them in D1.
+    // 1. Delete orphaned chunk rows from D1 first, grouped by document_id to guarantee document isolation
+    let prunedCount = 0
+    const deletedOrphans: Array<{ readonly docId: string; readonly chunkId: string; readonly generation: number }> = []
+
+    // Group orphans by document_id to ensure deletions are strictly scoped to the correct document
+    const orphansByDoc = new Map<string, Array<{ chunk_id: string; generation: number }>>()
+    for (const o of orphans) {
+      const list = orphansByDoc.get(o.document_id) ?? []
+      list.push({ chunk_id: o.chunk_id, generation: o.generation })
+      orphansByDoc.set(o.document_id, list)
+    }
+
+    for (const [docId, docOrphans] of orphansByDoc) {
+      const docChunkIds = docOrphans.map((o) => o.chunk_id)
+      const orphanGenMap = new Map(docOrphans.map((o) => [o.chunk_id, o.generation]))
+
+      for (let i = 0; i < docChunkIds.length; i += 50) {
+        this.assertLeaseOwnership()
+        await this.assertRemoteLeaseOwnership()
+        const slice = docChunkIds.slice(i, i + 50)
+        const placeholders = slice.map(() => '?').join(', ')
+        if (lease) {
+          const nowMs = Date.now()
+          const deletedRows = await this.executeD1Query<{ readonly chunk_id: string; readonly generation?: number }>(
+            `DELETE FROM chunks WHERE document_id = ? AND chunk_id IN (${placeholders}) AND generation != (SELECT active_generation FROM documents WHERE document_id = ?) AND EXISTS (SELECT 1 FROM ingestion_locks WHERE lock_id = ? AND owner_id = ? AND generation = ? AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)) RETURNING chunk_id, generation;`,
+            [docId, ...slice, docId, lease.lockId, lease.ownerId, lease.generation, nowMs]
+          )
+          await this.assertRemoteLeaseOwnership()
+          prunedCount += deletedRows.length
+          for (const r of deletedRows) {
+            const gen = typeof r.generation === 'number' && Number.isSafeInteger(r.generation) && r.generation > 0
+              ? r.generation
+              : (orphanGenMap.get(r.chunk_id) ?? 1)
+            deletedOrphans.push({ docId, chunkId: r.chunk_id, generation: gen })
+          }
+        } else {
+          const deletedRows = await this.executeD1Query<{ readonly chunk_id: string; readonly generation?: number }>(
+            `DELETE FROM chunks WHERE document_id = ? AND chunk_id IN (${placeholders}) AND generation != (SELECT active_generation FROM documents WHERE document_id = ?) RETURNING chunk_id, generation;`,
+            [docId, ...slice, docId]
+          )
+          prunedCount += deletedRows.length
+          for (const r of deletedRows) {
+            const gen = typeof r.generation === 'number' && Number.isSafeInteger(r.generation) && r.generation > 0
+              ? r.generation
+              : (orphanGenMap.get(r.chunk_id) ?? 1)
+            deletedOrphans.push({ docId, chunkId: r.chunk_id, generation: gen })
+          }
+        }
+      }
+    }
+
+    // 2. Delete orphaned vectors from Vectorize (only for rows actually deleted from D1)
     const generationVectorIds: string[] = []
     const bareChunkIdsToCheck: string[] = []
 
-    for (const o of orphans) {
+    for (const o of deletedOrphans) {
       if (typeof o.generation === 'number' && Number.isSafeInteger(o.generation) && o.generation > 0) {
-        // Document-scoped vector IDs only: never generate or delete document-less generation vector IDs
-        // during cleanup, as canonical chunk IDs can collide across distinct documents.
-        generationVectorIds.push(buildVectorRecordId(o.chunk_id, o.generation, o.document_id))
+        generationVectorIds.push(buildVectorRecordId(o.chunkId, o.generation, o.docId))
       }
-      bareChunkIdsToCheck.push(o.chunk_id)
+      bareChunkIdsToCheck.push(o.chunkId)
     }
 
     // Filter bare IDs against active D1 completed references to prevent collateral deletion
@@ -1367,55 +1499,15 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       this.assertLeaseOwnership()
       await this.assertRemoteLeaseOwnership()
       const deleteRes = await this.deleteVectorizeRecords(vectorIdsToDelete)
+      this.assertLeaseOwnership()
+      await this.assertRemoteLeaseOwnership()
+
       for (const mutId of deleteRes.mutationIds) {
-        await this.waitForMutation(mutId)
-      }
-    }
-
-    // 2. Delete orphaned chunk rows from D1, grouped by document_id to guarantee document isolation
-    let prunedCount = 0
-
-    // Group orphans by document_id to ensure deletions are strictly scoped to the correct document
-    const orphansByDoc = new Map<string, string[]>()
-    for (const o of orphans) {
-      const list = orphansByDoc.get(o.document_id) ?? []
-      list.push(o.chunk_id)
-      orphansByDoc.set(o.document_id, list)
-    }
-
-    for (const [docId, docChunkIds] of orphansByDoc) {
-      for (let i = 0; i < docChunkIds.length; i += 50) {
         this.assertLeaseOwnership()
         await this.assertRemoteLeaseOwnership()
-        const slice = docChunkIds.slice(i, i + 50)
-        const placeholders = slice.map(() => '?').join(', ')
-        if (lease) {
-          const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
-            `DELETE FROM chunks
-             WHERE document_id = ?
-               AND chunk_id IN (${placeholders})
-               AND generation != (SELECT active_generation FROM documents WHERE document_id = ?)
-               AND EXISTS (
-                 SELECT 1 FROM ingestion_locks
-                 WHERE lock_id = ? AND owner_id = ? AND generation = ?
-                   AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
-               )
-             RETURNING chunk_id;`,
-            [docId, ...slice, docId, lease.lockId, lease.ownerId, lease.generation, Date.now()]
-          )
-          await this.assertRemoteLeaseOwnership()
-          prunedCount += deletedRows.length
-        } else {
-          const deletedRows = await this.executeD1Query<{ readonly chunk_id: string }>(
-            `DELETE FROM chunks
-             WHERE document_id = ?
-               AND chunk_id IN (${placeholders})
-               AND generation != (SELECT active_generation FROM documents WHERE document_id = ?)
-             RETURNING chunk_id;`,
-            [docId, ...slice, docId]
-          )
-          prunedCount += deletedRows.length
-        }
+        await this.waitForMutation(mutId)
+        this.assertLeaseOwnership()
+        await this.assertRemoteLeaseOwnership()
       }
     }
 
@@ -2056,7 +2148,7 @@ export class DryRunStorageProvider implements KnowledgeStorageProvider {
     // Post-commit stale chunk pruning: only prune after upserting new chunks
     const validChunkIds = new Set(
       allDocumentChunkIds ??
-        (chunks.length > 0 ? chunks.map((c) => c.chunkId) : [...existingChunkIds])
+      (chunks.length > 0 ? chunks.map((c) => c.chunkId) : [...existingChunkIds])
     )
     const staleIds = [...existingChunkIds].filter((id) => !validChunkIds.has(id))
     let staleChunksPruned = 0
