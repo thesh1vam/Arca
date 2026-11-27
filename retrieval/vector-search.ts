@@ -69,7 +69,7 @@ export class CloudflareVectorSearchProvider implements VectorSearchProvider {
     vector: readonly number[],
     options?: VectorSearchOptions
   ): Promise<readonly VectorSearchMatch[]> {
-    const topK = Math.max(1, Math.min(options?.topK ?? 5, 20))
+    const topK = Math.max(1, Math.min(options?.topK ?? 5, 100))
 
     // Cloudflare Vectorize metadata filter structure
     const filter: Record<string, string> = {}
@@ -229,7 +229,7 @@ export class MockVectorSearchProvider implements VectorSearchProvider {
     vector: readonly number[],
     options?: VectorSearchOptions
   ): Promise<readonly VectorSearchMatch[]> {
-    const topK = Math.max(1, Math.min(options?.topK ?? 5, 20))
+    const topK = Math.max(1, Math.min(options?.topK ?? 5, 100))
 
     let candidates = this.records
 
