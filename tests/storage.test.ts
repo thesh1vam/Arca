@@ -603,7 +603,10 @@ test('CloudflareStorageProvider safely prunes stale chunks and vectors only post
           return {
             ok: true,
             status: 200,
-            json: async () => ({ success: true, result: [] }),
+            json: async () => ({
+              success: true,
+              result: [{ results: [{ chunk_id: 'chk-stale-2' }], meta: { changes: 1 } }],
+            }),
           } as unknown as Response
         }
       }
@@ -644,7 +647,7 @@ test('CloudflareStorageProvider safely prunes stale chunks and vectors only post
 
     assert.equal(result.d1Saved, 1)
     assert.equal(result.staleChunksPruned, 1)
-    assert.deepEqual(prunedVectorIds, ['chk-stale-2'])
+    assert.deepEqual(prunedVectorIds, ['doc-1:chk-stale-2:g1', 'chk-stale-2'])
     assert.equal(d1PruneExecuted, true)
   } finally {
     globalThis.fetch = originalFetch
@@ -1365,7 +1368,14 @@ test('Phase 4.2.1 Reg 9: Retry after interruption during stale pruning -> reconc
           if (body.params?.[0] === 'chk-stale-9') {
             d1StaleDeleteExecuted = true
           }
-          return { ok: true, status: 200, json: async () => ({ success: true }) } as unknown as Response
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              result: [{ results: [{ chunk_id: 'chk-stale-9' }], meta: { changes: 1 } }],
+            }),
+          } as unknown as Response
         }
         if (body.sql?.includes("ingestion_status = 'completed'")) {
           documentCompleted = true
