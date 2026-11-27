@@ -65,6 +65,8 @@ export function constructRetrievalContext(
     queryOptions?.maxChunksPerSource ?? DEFAULT_MAX_CHUNKS_PER_SOURCE
   const filterSourceTypes = queryOptions?.filterSourceTypes
   const filterTopics = queryOptions?.filterTopics
+  const maxChunks =
+    queryOptions?.topK !== undefined ? Math.max(1, queryOptions.topK) : Infinity
 
   // 1. Deduplication by chunkId and contentHash (preserving highest-ranking duplicate)
   const seenChunkIds = new Set<string>()
@@ -114,6 +116,9 @@ export function constructRetrievalContext(
   let currentTokens = 0
 
   for (const chunk of eligible) {
+    if (selected.length >= maxChunks) {
+      break
+    }
     const chunkTokens = chunk.tokenCount > 0 ? chunk.tokenCount : estimateTokenCount(chunk.charCount)
     const currentSourceCount = sourceCounts.get(chunk.sourceId) ?? 0
 
@@ -130,6 +135,9 @@ export function constructRetrievalContext(
 
   // Pass 2: Backfill from deferred pool to avoid arbitrarily discarding relevant results
   for (const deferred of deferredPool) {
+    if (selected.length >= maxChunks) {
+      break
+    }
     const deferredTokens =
       deferred.tokenCount > 0 ? deferred.tokenCount : estimateTokenCount(deferred.charCount)
     if (currentTokens + deferredTokens <= maxTokens) {
