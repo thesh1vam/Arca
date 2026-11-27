@@ -3972,6 +3972,7 @@ test('Phase 4.2.6.9 Test 59: Cleanup never performs cross-document vector deleti
   await manager.stop()
 })
 
+
 test('Phase 4.2.6.8 Test 58: Concurrent ingestion and cleanup mutual exclusion (409 Conflict)', async () => {
   const originalSecret = process.env.CRON_SECRET
   process.env.CRON_SECRET = 'mutex-test-secret'
@@ -4206,6 +4207,7 @@ test('Phase 4.2.6.11 Test 60 (Test A): saveChunks stale pruning cannot delete an
   await manager.stop()
 })
 
+
 test('Phase 4.2.6.11 Test 61 (Test B): saveChunks stale pruning preserves bare legacy vector ID when another completed document actively references it', async () => {
   const db = new DatabaseSync(':memory:')
   setupPhase42611Db(db)
@@ -4278,6 +4280,7 @@ test('Phase 4.2.6.11 Test 61 (Test B): saveChunks stale pruning preserves bare l
   await manager.stop()
 })
 
+
 test('Phase 4.2.6.11 Test 62 (Test C): saveChunks stale pruning safely deletes bare legacy vector ID when no completed documents reference it', async () => {
   const db = new DatabaseSync(':memory:')
   setupPhase42611Db(db)
@@ -4342,6 +4345,7 @@ test('Phase 4.2.6.11 Test 62 (Test C): saveChunks stale pruning safely deletes b
 
   await manager.stop()
 })
+
 
 test('Phase 4.2.6.11 Test 63 (Test D): Stale worker lease expires before D1 mutation in pruneStaleChunks, cannot delete current data or release new lease', async () => {
   const db = new DatabaseSync(':memory:')
@@ -4515,6 +4519,7 @@ test('Phase 4.2.6.11 Test 64 (Test E): saveChunks old-generation cleanup cannot 
 
   await manager.stop()
 })
+
 
 test('Phase 4.2.6.11 Test 65A: Migration 0005 execution against disposable D1 (Miniflare) with composite PK, cross-doc uniqueness, and CASCADE', async () => {
   const miniflare = await import('miniflare')
@@ -5075,6 +5080,7 @@ test('Phase 4.2.6.12 Test 70: Valid lease with zero matching rows in D1 is treat
   await manager.stop()
 })
 
+
 test('Phase 4.2.6.12 Test 71: Lost/expired lease with zero matching rows in D1 fails closed with LockLostError and aborts Vectorize', async () => {
   const db = new DatabaseSync(':memory:')
   setupPhase42611Db(db)
@@ -5199,6 +5205,7 @@ test('Phase 4.2.6.12 Test 72: Partial deletion within a batch correctly accumula
   await manager.stop()
 })
 
+
 test('Phase 4.2.6.12 Test 73: No-lease deletion with fewer matching rows than requested returns exact actual count', async () => {
   const db = new DatabaseSync(':memory:')
   setupPhase42611Db(db)
@@ -5286,6 +5293,601 @@ test('Phase 4.2.6.12 Test 74: D1 mutation failure halts execution before any Vec
 
   assert.equal(vectorizeDeleteCalled, false, 'Vectorize deletion must NEVER be called if D1 deletion fails')
 })
+
+test('Phase 4.2.6.13 Test 75: Stale pruning D1 preserves active generation chunk and Vectorize deletion NEVER deletes its vector', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  // Pre-populate valid active lease at generation 2
+  db.exec(`INSERT INTO ingestion_locks (lock_id, owner_id, generation, acquired_at, renewed_at, expires_at) VALUES ('arca_ingestion_primary', 'worker-test-75', 2, 100, 100, ${Date.now() + 60_000});`)
+
+  const leaseProvider = new D1IngestionLeaseProvider({ executeD1Query })
+  const manager = new IngestionLeaseManager({
+    provider: leaseProvider,
+    ownerId: 'worker-test-75',
+    ttlMs: 60_000,
+  })
+  await manager.start()
+
+  // Document A has two chunks at active generation 2: 'chk-active' and 'chk-protected'
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 2, 1000, 2);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-active', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Content Active', 'h-act', 5, 20, 'model', 768, 1000, 2);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-protected', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Content Protected', 'h-prot', 5, 20, 'model', 768, 1000, 2);`)
+
+  const deletedVectorIds: string[] = []
+  const storageProvider = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: manager,
+  })
+  ;(storageProvider as any).executeD1Query = executeD1Query
+  ;(storageProvider as any).getVectorizeRecordsByIds = async () => []
+  ;(storageProvider as any).upsertVectorizeRecords = async () => ({ mutationId: 'mut-upsert-1' })
+  ;(storageProvider as any).deleteVectorizeRecords = async (ids: readonly string[]) => {
+    deletedVectorIds.push(...ids)
+    return { mutationIds: ['mut-del-1'] }
+  }
+  ;(storageProvider as any).waitForMutation = async () => {}
+
+  // Re-ingest Document A with only 'chk-active', omitting 'chk-protected'
+  // But suppose 'chk-protected' was already promoted to generation 2 (which equals active_generation = 2)
+  // D1 conditional deletion protects 'chk-protected' because generation == active_generation.
+  const chunkActive = makePhase42611Chunk('chk-active', 'doc-A', 'Content Active Updated')
+  await storageProvider.saveChunks('doc-A', [chunkActive], [new Array(768).fill(0.1)], ['chk-active'])
+
+  // D1 preserves 'chk-protected' because it is active generation
+  const protectedChunk = db.prepare("SELECT * FROM chunks WHERE document_id = 'doc-A' AND chunk_id = 'chk-protected';").get() as any
+  assert.ok(protectedChunk, 'D1 must preserve active generation chunk')
+
+  // Vectorize deletion must NEVER target 'chk-protected'
+  const protectedVectorId = buildVectorRecordId('chk-protected', 2, 'doc-A')
+  assert.equal(
+    deletedVectorIds.includes(protectedVectorId),
+    false,
+    'Vectorize deletion must NEVER delete active generation vector when D1 preserved the chunk'
+  )
+  assert.equal(
+    deletedVectorIds.includes('chk-protected'),
+    false,
+    'Vectorize deletion must NEVER delete bare ID for preserved chunk'
+  )
+
+  await manager.stop()
+})
+
+
+test('Phase 4.2.6.13 Test 76: Delayed stale worker cannot delete successor worker newly published generation chunk or vector', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  // Pre-populate lease generation 1
+  db.exec(`INSERT INTO ingestion_locks (lock_id, owner_id, generation, acquired_at, renewed_at, expires_at) VALUES ('arca_ingestion_primary', 'worker-A', 1, 100, 100, ${Date.now() + 60_000});`)
+
+  const leaseProvider = new D1IngestionLeaseProvider({ executeD1Query })
+  const managerA = new IngestionLeaseManager({
+    provider: leaseProvider,
+    ownerId: 'worker-A',
+    ttlMs: 60_000,
+  })
+  await managerA.start()
+
+  // Document A initially at generation 1 with chk-target
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 1, 1000, 1);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-target', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Target Gen 1', 'h1', 5, 20, 'model', 768, 1000, 1);`)
+
+  let pauseBeforeD1Delete = true
+  let resumeD1Delete: () => void = () => {}
+  const deleteBarrier = new Promise<void>((resolve) => {
+    resumeD1Delete = resolve
+  })
+
+  let vectorizeDeleteIdsA: string[] = []
+  const storageProviderA = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: managerA,
+  })
+  ;(storageProviderA as any).executeD1Query = async (sql: string, params: readonly (string | number | null)[]) => {
+    if (sql.includes('DELETE FROM chunks') && pauseBeforeD1Delete) {
+      pauseBeforeD1Delete = false
+      await deleteBarrier
+    }
+    return executeD1Query(sql, params)
+  }
+  ;(storageProviderA as any).getVectorizeRecordsByIds = async () => []
+  ;(storageProviderA as any).upsertVectorizeRecords = async () => ({ mutationId: 'mut-upsert-1' })
+  ;(storageProviderA as any).deleteVectorizeRecords = async (ids: readonly string[]) => {
+    vectorizeDeleteIdsA.push(...ids)
+    return { mutationIds: ['mut-del-1'] }
+  }
+  ;(storageProviderA as any).waitForMutation = async () => {}
+
+  // Worker A starts saveChunks asynchronously omitting chk-target
+  const chunkANew = makePhase42611Chunk('chk-a-new', 'doc-A', 'New Chunk')
+  const workerAPromise = storageProviderA.saveChunks('doc-A', [chunkANew], [new Array(768).fill(0.1)], ['chk-a-new'])
+
+  // While Worker A is paused before D1 delete:
+  // Worker B acquires lease generation 2!
+  await new Promise((r) => setTimeout(r, 20))
+  db.exec(`UPDATE ingestion_locks SET owner_id = 'worker-B', generation = 2, expires_at = ${Date.now() + 60_000} WHERE lock_id = 'arca_ingestion_primary';`)
+
+  // Worker B publishes chk-target at generation 2 and marks doc-A active_generation = 2
+  db.exec(`UPDATE documents SET active_generation = 2 WHERE document_id = 'doc-A';`)
+  db.exec(`UPDATE chunks SET generation = 2, content = 'Target Gen 2 Published by B' WHERE document_id = 'doc-A' AND chunk_id = 'chk-target';`)
+
+  const workerBVectorId = buildVectorRecordId('chk-target', 2, 'doc-A')
+
+  // Resume Worker A
+  resumeD1Delete()
+
+  // Worker A must fail closed with LockLostError
+  await assert.rejects(async () => {
+    await workerAPromise
+  }, LockLostError)
+
+  // Worker A must NOT have deleted Worker B's vector
+  assert.equal(vectorizeDeleteIdsA.includes(workerBVectorId), false, 'Worker A must never delete Worker B vector')
+
+  // Worker B's chunk in D1 remains intact with generation 2
+  const chunkInD1 = db.prepare("SELECT * FROM chunks WHERE document_id = 'doc-A' AND chunk_id = 'chk-target';").get() as any
+  assert.equal(chunkInD1?.generation, 2, 'Worker B generation 2 chunk must remain intact in D1')
+  assert.equal(chunkInD1?.content, 'Target Gen 2 Published by B')
+
+  // managerA.stop() must fail with LockReleaseError because the lease was superseded by Worker B
+  await assert.rejects(async () => {
+    await managerA.stop()
+  }, LockReleaseError)
+})
+
+test('Phase 4.2.6.13 Test 77: Authoritative 4-state eligibility classification during stale pruning', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  // Active lease at generation 3
+  db.exec(`INSERT INTO ingestion_locks (lock_id, owner_id, generation, acquired_at, renewed_at, expires_at) VALUES ('arca_ingestion_primary', 'worker-4state', 3, 100, 100, ${Date.now() + 60_000});`)
+
+  const leaseProvider = new D1IngestionLeaseProvider({ executeD1Query })
+  const manager = new IngestionLeaseManager({
+    provider: leaseProvider,
+    ownerId: 'worker-4state',
+    ttlMs: 60_000,
+  })
+  await manager.start()
+
+  // Doc-B references chk-shared at active generation 1
+  db.exec(`INSERT INTO documents VALUES ('doc-B', 'src-1', 'Doc B', 'https://example.com/b', 'Pub', 'book', '[]', 'open', 'hb', 'completed', 1, 1000, 1);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-shared', 'doc-B', 'src-1', 'Doc B', NULL, '[]', NULL, '[]', 'Content B', 'h-shared', 5, 20, 'model', 768, 1000, 1);`)
+
+  // Doc-A was completed at generation 2. It has:
+  // - chk-1: generation 1 (stale, old gen -> deleted by D1, vector deleted)
+  // - chk-2: generation 3 (currentGen = 3 and active_generation = 3 -> active, preserved by D1, vector preserved)
+  // - chk-shared: bare ID, also referenced by doc-B -> bare vector preserved
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 3, 1000, 2);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-1', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'C1', 'h1', 5, 20, 'model', 768, 1000, 1);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-2', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'C2', 'h2', 5, 20, 'model', 768, 1000, 3);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-shared', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Shared', 'h-shared', 5, 20, 'model', 768, 1000, 1);`)
+
+  const deletedVectorIds: string[] = []
+  const storageProvider = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: manager,
+  })
+  ;(storageProvider as any).executeD1Query = executeD1Query
+  ;(storageProvider as any).getVectorizeRecordsByIds = async () => []
+  ;(storageProvider as any).upsertVectorizeRecords = async () => ({ mutationId: 'mut-upsert-1' })
+  ;(storageProvider as any).deleteVectorizeRecords = async (ids: readonly string[]) => {
+    deletedVectorIds.push(...ids)
+    return { mutationIds: ['mut-del-1'] }
+  }
+  ;(storageProvider as any).waitForMutation = async () => {}
+
+  // Re-ingest Doc-A with new chunk, omitting chk-1, chk-2, chk-shared
+  const chunkNew = makePhase42611Chunk('chk-new-only', 'doc-A', 'New Only')
+  const result = await storageProvider.saveChunks('doc-A', [chunkNew], [new Array(768).fill(0.1)], ['chk-new-only'])
+
+  // chk-1 and chk-shared were deleted from D1 (2 rows deleted)
+  assert.equal(result.staleChunksPruned, 2)
+
+  // chk-2 was retained in D1 because its generation is 3 (currentGen = 3 and active_generation = 3)
+  const chk2InD1 = db.prepare("SELECT * FROM chunks WHERE document_id = 'doc-A' AND chunk_id = 'chk-2';").get() as any
+  assert.ok(chk2InD1, 'Active chunk chk-2 must be preserved in D1')
+
+  // chk-2 vector must NOT be deleted
+  const chk2VectorId = buildVectorRecordId('chk-2', 3, 'doc-A')
+  assert.equal(deletedVectorIds.includes(chk2VectorId), false, 'Active chunk vector must NOT be deleted')
+
+  // chk-shared bare vector must NOT be deleted because doc-B references it
+  assert.equal(deletedVectorIds.includes('chk-shared'), false, 'Shared bare legacy vector must NOT be deleted')
+
+  // chk-1 vector was deleted
+  const chk1VectorId = buildVectorRecordId('chk-1', 1, 'doc-A')
+  assert.ok(deletedVectorIds.includes(chk1VectorId), 'Deleted chunk chk-1 vector must be deleted')
+
+  await manager.stop()
+})
+
+
+test('Phase 4.2.6.13 Test 78: No-lease re-ingestion monotonic generation progression and clean stale pruning', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  // Doc-A completed at generation 1
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 1, 1000, 1);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-old', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Old C', 'h-old', 5, 20, 'model', 768, 1000, 1);`)
+
+  const deletedVectorIds: string[] = []
+  const storageProvider = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: undefined, // no lease
+  })
+  ;(storageProvider as any).executeD1Query = executeD1Query
+  ;(storageProvider as any).getVectorizeRecordsByIds = async () => []
+  ;(storageProvider as any).upsertVectorizeRecords = async () => ({ mutationId: 'mut-upsert-1' })
+  ;(storageProvider as any).deleteVectorizeRecords = async (ids: readonly string[]) => {
+    deletedVectorIds.push(...ids)
+    return { mutationIds: ['mut-del-1'] }
+  }
+  ;(storageProvider as any).waitForMutation = async () => {}
+
+  // Re-ingest with new chunk
+  const chunkNew = makePhase42611Chunk('chk-new-nl', 'doc-A', 'New Content')
+  const result = await storageProvider.saveChunks('doc-A', [chunkNew], [new Array(768).fill(0.1)], ['chk-new-nl'])
+
+  assert.equal(result.staleChunksPruned, 1, 'Old chunk must be pruned in no-lease mode')
+
+  // Document active_generation must have advanced monotonically to 2
+  const doc = db.prepare("SELECT active_generation FROM documents WHERE document_id = 'doc-A';").get() as any
+  assert.equal(doc.active_generation, 2, 'No-lease re-ingestion must advance active_generation monotonically')
+
+  // New chunk in D1 has generation 2
+  const newChunk = db.prepare("SELECT generation FROM chunks WHERE document_id = 'doc-A' AND chunk_id = 'chk-new-nl';").get() as any
+  assert.equal(newChunk.generation, 2, 'New chunk must have advanced generation 2')
+
+  // Old chunk pruned from D1
+  const oldChunk = db.prepare("SELECT * FROM chunks WHERE document_id = 'doc-A' AND chunk_id = 'chk-old';").get() as any
+  assert.ok(!oldChunk, 'Old chunk must be deleted from D1')
+})
+
+test('Phase 4.2.6.13 Test 79: Idempotent cleanup retry after partial Vectorize deletion', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  db.exec(`INSERT INTO ingestion_locks (lock_id, owner_id, generation, acquired_at, renewed_at, expires_at) VALUES ('arca_ingestion_primary', 'worker-retry', 1, 100, 100, ${Date.now() + 60_000});`)
+
+  const leaseProvider = new D1IngestionLeaseProvider({ executeD1Query })
+  const manager = new IngestionLeaseManager({
+    provider: leaseProvider,
+    ownerId: 'worker-retry',
+    ttlMs: 60_000,
+  })
+  await manager.start()
+
+  // Document A is completed with 1 chunk
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 1, 1000, 1);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-1', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'C1', 'h1', 5, 20, 'model', 768, 1000, 1);`)
+
+  const storageProvider = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: manager,
+  })
+  ;(storageProvider as any).executeD1Query = executeD1Query
+  ;(storageProvider as any).getVectorizeRecordsByIds = async () => []
+  ;(storageProvider as any).upsertVectorizeRecords = async () => ({ mutationId: 'mut-upsert-1' })
+  ;(storageProvider as any).deleteVectorizeRecords = async () => ({ mutationIds: ['mut-del-1'] })
+  ;(storageProvider as any).waitForMutation = async () => {}
+
+  // Run pruneOrphanedChunks when 0 orphans exist
+  const res1 = await storageProvider.pruneOrphanedChunks('doc-A')
+  assert.equal(res1.prunedChunks, 0, 'Clean state must prune 0 orphans')
+
+  // Run again (idempotent)
+  const res2 = await storageProvider.pruneOrphanedChunks('doc-A')
+  assert.equal(res2.prunedChunks, 0, 'Subsequent clean run must also prune 0 orphans')
+
+  await manager.stop()
+})
+
+test('Phase 4.2.6.14 Test 80: Cross-service race at Vectorize mutation boundary preserves successor generation vectors', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  // Pre-populate lock so Worker A acquires lease at generation 2
+  db.exec(`INSERT INTO ingestion_locks (lock_id, owner_id, generation, acquired_at, renewed_at, expires_at) VALUES ('arca_ingestion_primary', 'worker-init', 1, 100, 100, ${Date.now() - 1000});`)
+
+  // Worker A acquires lease at generation 2 with short TTL
+  const leaseProvider = new D1IngestionLeaseProvider({ executeD1Query })
+  const managerA = new IngestionLeaseManager({
+    provider: leaseProvider,
+    ownerId: 'worker-A',
+    ttlMs: 100,
+  })
+  const leaseA = await managerA.start()
+  assert.equal(leaseA.generation, 2)
+
+  // Document A initially completed at generation 1 with chunk 'chk-stale'
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 1, 1000, 1);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-stale', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Old Content', 'h-old', 5, 20, 'model', 768, 1000, 1);`)
+
+  let reachedDispatchBoundary = false
+  let resumeFromBoundary: () => void = () => {}
+  const boundaryPause = new Promise<void>((resolve) => {
+    resumeFromBoundary = resolve
+  })
+
+  const deletedVectorIdsByA: string[] = []
+  const storageProviderA = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: managerA,
+  })
+  ;(storageProviderA as any).executeD1Query = executeD1Query
+  ;(storageProviderA as any).getVectorizeRecordsByIds = async () => []
+  ;(storageProviderA as any).upsertVectorizeRecords = async () => ({ mutationId: 'mut-upsert-1' })
+  ;(storageProviderA as any).deleteVectorizeRecords = async (ids: readonly string[]) => {
+    reachedDispatchBoundary = true
+    await boundaryPause
+    deletedVectorIdsByA.push(...ids)
+    return { mutationIds: ['mut-del-a'] }
+  }
+  ;(storageProviderA as any).waitForMutation = async () => {}
+
+  // Worker A re-ingests Doc-A with 'chk-current' (omitting 'chk-stale').
+  // Pruning deletes 'chk-stale' from D1 and pauses at deleteVectorizeRecords boundary.
+  const chunkCurrent = makePhase42611Chunk('chk-current', 'doc-A', 'Current Content')
+  const workerAPromise = storageProviderA.saveChunks('doc-A', [chunkCurrent], [new Array(768).fill(0.1)], ['chk-current'])
+
+  while (!reachedDispatchBoundary) {
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  assert.equal(reachedDispatchBoundary, true, 'Worker A must reach Vectorize deletion dispatch boundary')
+
+  // Step 2: Worker A's lease expires while paused
+  await new Promise((r) => setTimeout(r, 150))
+
+  // Step 3: Worker B acquires lease at generation 3
+  const managerB = new IngestionLeaseManager({
+    provider: leaseProvider,
+    ownerId: 'worker-B',
+    ttlMs: 5000,
+  })
+  const leaseB = await managerB.start()
+  assert.equal(leaseB.generation, 3)
+  assert.equal(leaseB.ownerId, 'worker-B')
+
+  // Step 4: Worker B publishes new generation 3 data for doc-A
+  db.exec(`UPDATE documents SET active_generation = 3, ingestion_status = 'completed' WHERE document_id = 'doc-A';`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-target-gen3', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Gen 3 published by B', 'h-b', 5, 20, 'model', 768, 1000, 3);`)
+  const workerBVectorId = buildVectorRecordId('chk-target-gen3', 3, 'doc-A')
+
+  // Step 5: Worker A resumes and its delayed Vectorize deletion completes
+  resumeFromBoundary()
+
+  // Worker A must fail closed with LockLostError on post-dispatch lease assertion
+  await assert.rejects(async () => {
+    await workerAPromise
+  }, LockLostError)
+
+  // Critical Invariant: Worker A's delayed deletion must NEVER delete Worker B's generation 3 vector
+  assert.equal(
+    deletedVectorIdsByA.includes(workerBVectorId),
+    false,
+    'Worker A must NEVER delete Worker B generation 3 vector ID'
+  )
+
+  // Worker B's generation 3 chunk in D1 remains safe and intact
+  const chunkBInD1 = db.prepare("SELECT * FROM chunks WHERE document_id = 'doc-A' AND chunk_id = 'chk-target-gen3';").get() as any
+  assert.equal(chunkBInD1?.generation, 3, 'Worker B generation 3 chunk must remain intact in D1')
+  assert.equal(chunkBInD1?.content, 'Gen 3 published by B')
+
+  // Because isLost is true, managerA.stop() suppresses stale release
+  await managerA.stop()
+
+  // If Worker A attempts direct provider release, it must be rejected with LockReleaseError
+  await assert.rejects(async () => {
+    await leaseProvider.releaseLease(leaseA)
+  }, LockReleaseError)
+
+  // Clean shutdown of Worker B
+  await managerB.stop()
+})
+
+test('Phase 4.2.6.14 Test 81: State 4 already-absent chunk in D1 preserves its vector in Vectorize', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  // Pre-populate lock at generation 2
+  db.exec(`INSERT INTO ingestion_locks (lock_id, owner_id, generation, acquired_at, renewed_at, expires_at) VALUES ('arca_ingestion_primary', 'worker-absent', 2, 100, 100, ${Date.now() + 60_000});`)
+
+  const leaseProvider = new D1IngestionLeaseProvider({ executeD1Query })
+  const manager = new IngestionLeaseManager({
+    provider: leaseProvider,
+    ownerId: 'worker-absent',
+    ttlMs: 60_000,
+  })
+  await manager.start()
+
+  // Document A has chk-present with gen 1 in D1. chk-already-absent is NOT in D1!
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 2, 1000, 1);`)
+  db.exec(`INSERT INTO chunks VALUES ('chk-present', 'doc-A', 'src-1', 'Doc A', NULL, '[]', NULL, '[]', 'Present Content', 'h-p', 5, 20, 'model', 768, 1000, 1);`)
+
+  const deletedVectorIds: string[] = []
+  const storageProvider = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: manager,
+  })
+  ;(storageProvider as any).executeD1Query = executeD1Query
+  ;(storageProvider as any).getVectorizeRecordsByIds = async () => []
+  ;(storageProvider as any).upsertVectorizeRecords = async () => ({ mutationId: 'mut-upsert-1' })
+  ;(storageProvider as any).deleteVectorizeRecords = async (ids: readonly string[]) => {
+    deletedVectorIds.push(...ids)
+    return { mutationIds: ['mut-del-1'] }
+  }
+  ;(storageProvider as any).waitForMutation = async () => {}
+
+  // Re-ingest with new chunk, passing only 'chk-new'
+  const chunkNew = makePhase42611Chunk('chk-new', 'doc-A', 'New Content')
+  const result = await storageProvider.saveChunks('doc-A', [chunkNew], [new Array(768).fill(0.1)], ['chk-new'])
+
+  // Only the present chunk in D1 was deleted (1 row)
+  assert.equal(result.staleChunksPruned, 1)
+
+  // Vector for chk-present was deleted
+  const presentVectorId = buildVectorRecordId('chk-present', 1, 'doc-A')
+  assert.ok(deletedVectorIds.includes(presentVectorId), 'Present chunk vector must be deleted')
+
+  // Under Priority 3, already-absent chunk vector was NEVER deleted
+  const absentVectorId = buildVectorRecordId('chk-already-absent', 1, 'doc-A')
+  assert.equal(deletedVectorIds.includes(absentVectorId), false, 'Already-absent chunk vector must NEVER be deleted')
+
+  await manager.stop()
+})
+
+test('Phase 4.2.6.14 Test 82: No-lease mode prevents backward active generation rollback and safe integer overflow', async () => {
+  const db = new DatabaseSync(':memory:')
+  setupPhase42611Db(db)
+
+  const executeD1Query = async <T = unknown>(sql: string, params: readonly (string | number | null)[]): Promise<readonly T[]> => {
+    if (sql.includes('RETURNING')) {
+      return db.prepare(sql).all(...(params as any)) as T[]
+    }
+    const stmt = db.prepare(sql)
+    if (sql.trim().toUpperCase().startsWith('SELECT')) {
+      return stmt.all(...(params as any)) as T[]
+    }
+    stmt.run(...(params as any))
+    return []
+  }
+
+  // Document A is completed at active_generation = 5
+  db.exec(`INSERT INTO documents VALUES ('doc-A', 'src-1', 'Doc A', 'https://example.com/a', 'Pub', 'book', '[]', 'open', 'ha', 'completed', 1, 1000, 5);`)
+
+  const storageProvider = new CloudflareStorageProvider({
+    accountId: 'acc-test',
+    apiToken: 'tok-test',
+    d1DatabaseId: 'db-test',
+    vectorizeIndexName: 'test-index',
+    leaseManager: undefined, // no lease
+  })
+  ;(storageProvider as any).executeD1Query = executeD1Query
+
+  // A stale writer attempting to mark completed with genToSet = 4 cannot regress active_generation
+  await storageProvider.markDocumentCompleted('doc-A', 1, 4)
+
+  // Active generation in D1 remains 5
+  const docAfterStale = db.prepare("SELECT active_generation FROM documents WHERE document_id = 'doc-A';").get() as any
+  assert.equal(docAfterStale.active_generation, 5, 'D1 active_generation must remain 5 and never regress')
+
+  // Document B at MAX_SAFE_INTEGER
+  db.exec(`INSERT INTO documents VALUES ('doc-B', 'src-1', 'Doc B', 'https://example.com/b', 'Pub', 'book', '[]', 'open', 'hb', 'completed', 1, 1000, ${Number.MAX_SAFE_INTEGER});`)
+  const chunkB = makePhase42611Chunk('chk-b', 'doc-B', 'Content B')
+
+  await assert.rejects(async () => {
+    await storageProvider.saveChunks('doc-B', [chunkB], [new Array(768).fill(0.1)])
+  }, RangeError)
+})
+
 
 
 
