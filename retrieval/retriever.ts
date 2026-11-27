@@ -60,7 +60,7 @@ export class SemanticRetriever {
       )
     }
 
-    const topK = Math.max(1, Math.min(options.topK ?? 5, 20))
+    const targetTopK = Math.max(1, Math.min(options.topK ?? 5, 20))
     const minScore = Math.max(0, Math.min(options.minScore ?? 0.5, 1))
 
     // 2. Query embedding generation
@@ -93,9 +93,14 @@ export class SemanticRetriever {
       }
     }
 
-    // 3. Vectorize top-K nearest-neighbor search
-    const matches = await this.vectorSearchProvider.search(queryVector, {
-      topK,
+    // 3. Vectorize nearest-neighbor search with bounded adaptive candidate over-fetching
+    // To protect recall against retained orphan vectors (vectors whose corresponding D1 chunks
+    // belong to inactive/superseded generations or were deleted/uncommitted), we query an
+    // over-provisioned candidate pool rather than exactly targetTopK.
+    // Round 1 (Initial Pool): min(max(targetTopK * 3, 15), 50).
+    const initialFetchK = Math.min(Math.max(targetTopK * 3, 15), 50)
+    let matches = await this.vectorSearchProvider.search(queryVector, {
+      topK: initialFetchK,
       filterSourceId: options.filterSourceId,
     })
 
@@ -115,13 +120,51 @@ export class SemanticRetriever {
     }
 
     // 4. D1 chunk content and metadata hydration (rank-preserving)
-    const hydratedChunks = await this.hydrationProvider.hydrateChunks(matches)
+    let hydratedChunks = await this.hydrationProvider.hydrateChunks(matches)
+
+    // Round 2 (Bounded Expansion, conditional only):
+    // If valid active hydrated chunks are fewer than targetTopK, AND Vectorize returned
+    // the full initialFetchK batch (indicating deeper candidates may exist in the index),
+    // execute at most ONE expansion query up to the strict maximum query budget (100).
+    const MAX_QUERY_BUDGET = 100
+    if (
+      hydratedChunks.length < targetTopK &&
+      matches.length === initialFetchK &&
+      initialFetchK < MAX_QUERY_BUDGET
+    ) {
+      const expandedMatches = await this.vectorSearchProvider.search(queryVector, {
+        topK: MAX_QUERY_BUDGET,
+        filterSourceId: options.filterSourceId,
+      })
+
+      const seenMatchIds = new Set(matches.map((m) => m.id))
+      const newMatches = expandedMatches.filter((m) => !seenMatchIds.has(m.id))
+
+      if (newMatches.length > 0) {
+        const newlyHydrated = await this.hydrationProvider.hydrateChunks(newMatches)
+        if (newlyHydrated.length > 0) {
+          // Merge and preserve strict Vectorize score descending rank order with deterministic chunkId tie-break
+          const merged = [...hydratedChunks, ...newlyHydrated].sort((a, b) => {
+            if (b.score !== a.score) {
+              return b.score - a.score
+            }
+            return a.chunkId.localeCompare(b.chunkId)
+          })
+          hydratedChunks = merged.map((chunk, idx) => ({
+            ...chunk,
+            rank: idx + 1,
+          }))
+        }
+      }
+
+      matches = expandedMatches
+    }
 
     // 5. Context construction: deduplication, filtering, source diversity, and token budgeting
     const { selectedChunks, citations, totalTokens, sourcesIncluded } =
       constructRetrievalContext(hydratedChunks, {
         ...options,
-        topK,
+        topK: targetTopK,
         minScore,
       })
 
