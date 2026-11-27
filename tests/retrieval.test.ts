@@ -1396,3 +1396,550 @@ test('Phase 4.2.6.12: D1ChunkHydrationProvider real integration against Miniflar
     await mf.dispose()
   }
 })
+
+// ============================================================================
+// Phase 4.2.6.14 Final Audit: Retained Orphan Vector Retrieval Integrity Tests
+// ============================================================================
+
+function makeDeterministicVector(similarity: number, dimensions = 768): number[] {
+  const v = new Array(dimensions).fill(0)
+  v[0] = similarity
+  v[1] = Math.sqrt(Math.max(0, 1 - similarity * similarity))
+  return v
+}
+
+class FixedQueryEmbeddingProvider implements EmbeddingProvider {
+  readonly modelId = 'fixed-model'
+  readonly dimensions = 768
+
+  async generateEmbeddings(texts: readonly string[]): Promise<readonly number[][]> {
+    return texts.map(() => {
+      const v = new Array(768).fill(0)
+      v[0] = 1.0
+      return v
+    })
+  }
+}
+
+test('Retained orphan vector interference: Proof of recall crowding vulnerability when search topK is limited to user topK', async () => {
+  const vectorProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // 1. Register 5 high-scoring orphan vectors (superseded generation 1 or absent D1 rows)
+  for (let i = 1; i <= 5; i++) {
+    const score = 0.95 - (i - 1) * 0.01 // 0.95, 0.94, 0.93, 0.92, 0.91
+    vectorProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+    // In D1, document is either absent or has active_generation = 2
+  }
+
+  // 2. Register 5 lower-scoring valid active-generation vectors
+  for (let i = 1; i <= 5; i++) {
+    const score = 0.85 - (i - 1) * 0.01 // 0.85, 0.84, 0.83, 0.82, 0.81
+    vectorProvider.registerRecord(
+      `doc-active:chk-act-${i}:g2`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-act-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-act-${i}`,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Active Architecture Source',
+      canonicalUrl: 'https://example.com/active',
+      publisher: 'Arca Press',
+      sourceType: 'documentation',
+      content: `Valid active content for chunk ${i}`,
+      contentHash: `hash-act-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  // Direct unmitigated top-5 search: requests topK = 5 directly from Vectorize
+  const queryVec = new Array(768).fill(0)
+  queryVec[0] = 1.0
+  const unmitigatedMatches = await vectorProvider.search(queryVec, { topK: 5 })
+  assert.equal(unmitigatedMatches.length, 5)
+  // All 5 returned matches are orphans
+  assert.ok(unmitigatedMatches.every((m) => m.id.startsWith('doc-orph:')))
+
+  // Hydration discards all 5 orphans because they do not match active generation
+  const hydrated = await hydrationProvider.hydrateChunks(unmitigatedMatches)
+  assert.equal(hydrated.length, 0, 'All 5 orphan matches are discarded by D1 hydration')
+
+  // Context construction yields 0 chunks to the caller: complete recall outage
+  const context = constructRetrievalContext(hydrated, { query: 'test unmitigated query', topK: 5, minScore: 0.5 })
+  assert.equal(context.selectedChunks.length, 0, 'Unmitigated retrieval yields 0 results despite 5 valid chunks existing')
+})
+
+test('Bounded adaptive over-fetching: Round 1 over-fetching restores full recall against topK orphan crowding', async () => {
+  const embeddingProvider = new FixedQueryEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // 5 high-scoring orphan vectors (0.95 down to 0.91)
+  for (let i = 1; i <= 5; i++) {
+    const score = 0.95 - (i - 1) * 0.01
+    vectorSearchProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+  }
+
+  // 5 lower-scoring valid active-generation vectors (0.85 down to 0.81)
+  for (let i = 1; i <= 5; i++) {
+    const score = 0.85 - (i - 1) * 0.01
+    vectorSearchProvider.registerRecord(
+      `doc-active:chk-act-${i}:g2`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-act-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-act-${i}`,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Active Architecture Source',
+      canonicalUrl: 'https://example.com/active',
+      publisher: 'Arca Press',
+      sourceType: 'documentation',
+      content: `Valid active content for chunk ${i}`,
+      contentHash: `hash-act-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  // User requests topK = 5
+  const result = await retriever.retrieve({
+    query: 'architecture patterns for distributed consensus',
+    topK: 5,
+  })
+
+  // Full recall restored in Round 1: exactly 5 valid active chunks selected
+  assert.equal(result.selectedCount, 5)
+  assert.equal(result.chunks.length, 5)
+  assert.equal(result.citations.length, 5)
+  assert.equal(result.hydratedCount, 5)
+  assert.equal(result.totalMatches, 10) // 5 orphans + 5 active vectors fetched in initial pool
+
+  // Verify none of the selected chunks are orphans
+  for (const chunk of result.chunks) {
+    assert.equal(chunk.documentId, 'doc-active')
+    assert.ok(chunk.chunkId.startsWith('chk-act-'))
+  }
+})
+
+test('Bounded adaptive over-fetching: Round 2 conditional expansion recovers recall when orphans exceed initial fetch pool', async () => {
+  const embeddingProvider = new FixedQueryEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // 20 high-scoring orphan vectors (0.99 down to 0.80)
+  for (let i = 1; i <= 20; i++) {
+    const score = 0.99 - (i - 1) * 0.01
+    vectorSearchProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+  }
+
+  // 5 valid active vectors ranked 21..25 (0.79 down to 0.75)
+  for (let i = 1; i <= 5; i++) {
+    const score = 0.79 - (i - 1) * 0.01
+    vectorSearchProvider.registerRecord(
+      `doc-active:chk-act-${i}:g2`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-act-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-act-${i}`,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Active Architecture Source',
+      canonicalUrl: 'https://example.com/active',
+      publisher: 'Arca Press',
+      sourceType: 'documentation',
+      content: `Deeply ranked active content ${i}`,
+      contentHash: `hash-deep-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  let searchInvocationCount = 0
+  const originalSearch = vectorSearchProvider.search.bind(vectorSearchProvider)
+  vectorSearchProvider.search = async (vec, opts) => {
+    searchInvocationCount++
+    return originalSearch(vec, opts)
+  }
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  // User requests topK = 5.
+  // Initial fetch fetches 15 (all 15 are orphans).
+  // Round 2 triggers expansion to 100, discovering the 5 valid active chunks.
+  const result = await retriever.retrieve({
+    query: 'deeply crowded architecture query',
+    topK: 5,
+  })
+
+  assert.equal(searchInvocationCount, 2, 'Exactly 2 search queries dispatched (Round 1 + Round 2)')
+  assert.equal(result.selectedCount, 5, 'All 5 requested active chunks recovered')
+  assert.equal(result.chunks.length, 5)
+  assert.equal(result.totalMatches, 25) // All 25 vectors in index discovered
+  assert.equal(result.hydratedCount, 5)
+
+  for (let i = 0; i < 5; i++) {
+    assert.equal(result.chunks[i]?.chunkId, `chk-act-${i + 1}`)
+    assert.equal(result.chunks[i]?.rank, i + 1)
+  }
+})
+
+test('Strict query budget bounding: Retained orphans exceeding 100-vector ceiling fail closed without hanging or infinite loop', async () => {
+  const embeddingProvider = new FixedQueryEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // 110 high-scoring orphan vectors (all absent from D1)
+  for (let i = 1; i <= 110; i++) {
+    const score = 0.99 - (i - 1) * 0.003
+    vectorSearchProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+  }
+
+  // 5 valid active vectors buried beyond rank 100
+  for (let i = 1; i <= 5; i++) {
+    const score = 0.50 - (i - 1) * 0.01
+    vectorSearchProvider.registerRecord(
+      `doc-active:chk-act-${i}:g2`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-act-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-act-${i}`,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Buried Active Source',
+      canonicalUrl: 'https://example.com/buried',
+      publisher: 'Arca Press',
+      sourceType: 'documentation',
+      content: `Buried active content ${i}`,
+      contentHash: `hash-buried-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  let searchCalls = 0
+  const originalSearch = vectorSearchProvider.search.bind(vectorSearchProvider)
+  vectorSearchProvider.search = async (vec, opts) => {
+    searchCalls++
+    return originalSearch(vec, opts)
+  }
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  const result = await retriever.retrieve({
+    query: 'query against overwhelmingly orphaned index',
+    topK: 5,
+  })
+
+  // Verify strict bounded query budget: exactly 2 queries executed (initial pool 15 + max budget 100)
+  assert.equal(searchCalls, 2, 'Retriever must never exceed 2 queries (strict query budget bound)')
+  assert.equal(result.totalMatches, 100, 'Max query budget clamped at 100 candidates')
+  assert.equal(result.hydratedCount, 0, 'No active chunks found within top 100 candidates')
+  assert.equal(result.selectedCount, 0)
+  assert.equal(result.chunks.length, 0)
+  assert.equal(result.citations.length, 0)
+  // Verified: fails closed safely without hanging, crashing, or looping
+})
+
+test('Rank order preservation and continuous ranking across adaptive rounds', async () => {
+  const embeddingProvider = new FixedQueryEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // 3 high-scoring orphans (0.98, 0.96, 0.94)
+  for (let i = 1; i <= 3; i++) {
+    vectorSearchProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(0.98 - (i - 1) * 0.02),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+  }
+
+  // 2 active chunks in Round 1 pool (scores 0.92, 0.90)
+  for (let i = 1; i <= 2; i++) {
+    const score = 0.92 - (i - 1) * 0.02
+    vectorSearchProvider.registerRecord(
+      `doc-active:chk-r1-${i}:g2`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-r1-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-r1-${i}`,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Active Source R1',
+      canonicalUrl: 'https://example.com/r1',
+      publisher: 'Arca',
+      sourceType: 'documentation',
+      content: `R1 active content ${i}`,
+      contentHash: `hash-r1-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  // 10 more orphans filling up the rest of the initial 15-batch
+  for (let i = 4; i <= 13; i++) {
+    vectorSearchProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(0.88 - (i - 4) * 0.01),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+  }
+
+  // 3 active chunks discovered in Round 2 (scores 0.76, 0.74, 0.72)
+  for (let i = 1; i <= 3; i++) {
+    const score = 0.76 - (i - 1) * 0.02
+    vectorSearchProvider.registerRecord(
+      `doc-active:chk-r2-${i}:g2`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-r2-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-r2-${i}`,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Active Source R2',
+      canonicalUrl: 'https://example.com/r2',
+      publisher: 'Arca',
+      sourceType: 'documentation',
+      content: `R2 active content ${i}`,
+      contentHash: `hash-r2-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  // User requests topK = 5
+  const result = await retriever.retrieve({
+    query: 'multi-round rank order query',
+    topK: 5,
+  })
+
+  assert.equal(result.chunks.length, 5)
+
+  // Verify strict descending score order
+  for (let i = 0; i < result.chunks.length - 1; i++) {
+    assert.ok(
+      result.chunks[i]!.score >= result.chunks[i + 1]!.score,
+      `Chunk at rank ${i + 1} score (${result.chunks[i]!.score}) must be >= chunk at rank ${i + 2} score (${result.chunks[i + 1]!.score})`
+    )
+  }
+
+  // Verify contiguous ranks (1, 2, 3, 4, 5)
+  assert.deepEqual(
+    result.chunks.map((c) => c.rank),
+    [1, 2, 3, 4, 5]
+  )
+  assert.equal(result.chunks[0]?.chunkId, 'chk-r1-1')
+  assert.equal(result.chunks[1]?.chunkId, 'chk-r1-2')
+  assert.equal(result.chunks[2]?.chunkId, 'chk-r2-1')
+  assert.equal(result.chunks[3]?.chunkId, 'chk-r2-2')
+  assert.equal(result.chunks[4]?.chunkId, 'chk-r2-3')
+})
+
+test('Context construction respects topK limit even when over-fetching yields excess valid candidates', async () => {
+  const embeddingProvider = new FixedQueryEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // 15 valid active chunks in index
+  for (let i = 1; i <= 15; i++) {
+    const score = 0.95 - (i - 1) * 0.02
+    vectorSearchProvider.registerRecord(
+      `doc-active:chk-${i}:g2`,
+      makeDeterministicVector(score),
+      { chunkId: `chk-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-${i}`,
+      documentId: 'doc-active',
+      sourceId: `src-${i % 3}`, // 3 distinct sources
+      sourceTitle: `Source ${i % 3}`,
+      canonicalUrl: `https://example.com/src-${i % 3}`,
+      publisher: 'Arca',
+      sourceType: 'documentation',
+      content: `Valid content chunk ${i}`,
+      contentHash: `hash-valid-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  // User requests topK = 3
+  const result = await retriever.retrieve({
+    query: 'query with excess valid candidates',
+    topK: 3,
+  })
+
+  assert.equal(result.hydratedCount, 15, 'All 15 initial pool candidates were hydrated')
+  assert.equal(result.selectedCount, 3, 'Exactly topK = 3 chunks selected into context')
+  assert.equal(result.chunks.length, 3)
+  assert.equal(result.citations.length, 3)
+})
+
+test('Round 2 expansion does NOT trigger when Vectorize returns fewer matches than initialFetchK (exhausted index)', async () => {
+  const embeddingProvider = new FixedQueryEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // Register only 5 total vectors in the index (3 orphans, 2 active)
+  for (let i = 1; i <= 3; i++) {
+    vectorSearchProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(0.95 - (i - 1) * 0.01),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+  }
+
+  for (let i = 1; i <= 2; i++) {
+    vectorSearchProvider.registerRecord(
+      `doc-active:chk-act-${i}:g2`,
+      makeDeterministicVector(0.85 - (i - 1) * 0.01),
+      { chunkId: `chk-act-${i}`, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: `chk-act-${i}`,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Active Source',
+      canonicalUrl: 'https://example.com/act',
+      publisher: 'Arca',
+      sourceType: 'documentation',
+      content: `Active content ${i}`,
+      contentHash: `hash-act-${i}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  let searchInvocationCount = 0
+  const originalSearch = vectorSearchProvider.search.bind(vectorSearchProvider)
+  vectorSearchProvider.search = async (vec, opts) => {
+    searchInvocationCount++
+    return originalSearch(vec, opts)
+  }
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  // User requests topK = 5. initialFetchK = 15. Vectorize returns 5 matches (< 15).
+  // Hydrated valid count is 2 (< 5).
+  // Because matches.length (5) < initialFetchK (15), the index is exhausted. Round 2 MUST NOT trigger.
+  const result = await retriever.retrieve({
+    query: 'query against small exhausted index',
+    topK: 5,
+  })
+
+  assert.equal(searchInvocationCount, 1, 'Only 1 search query dispatched because index was exhausted in Round 1')
+  assert.equal(result.totalMatches, 5)
+  assert.equal(result.hydratedCount, 2)
+  assert.equal(result.selectedCount, 2)
+  assert.equal(result.chunks.length, 2)
+})
+
+test('Deterministic chunkId tie-breaking when candidate scores across rounds are identical', async () => {
+  const embeddingProvider = new FixedQueryEmbeddingProvider()
+  const vectorSearchProvider = new MockVectorSearchProvider()
+  const hydrationProvider = new MockChunkHydrationProvider()
+
+  // 15 high-scoring orphans (0.95)
+  for (let i = 1; i <= 15; i++) {
+    vectorSearchProvider.registerRecord(
+      `doc-orph:chk-${i}:g1`,
+      makeDeterministicVector(0.95),
+      { chunkId: `chk-${i}`, documentId: 'doc-orph', generation: 1 }
+    )
+  }
+
+  // 3 valid active chunks with identical scores (0.80) but distinct chunk IDs
+  const chunkIds = ['chk-z-final', 'chk-a-initial', 'chk-m-middle']
+  for (const cid of chunkIds) {
+    vectorSearchProvider.registerRecord(
+      `doc-active:${cid}:g2`,
+      makeDeterministicVector(0.80),
+      { chunkId: cid, documentId: 'doc-active', generation: 2 }
+    )
+    hydrationProvider.registerChunk({
+      chunkId: cid,
+      documentId: 'doc-active',
+      sourceId: 'src-active',
+      sourceTitle: 'Active Source',
+      canonicalUrl: 'https://example.com/act',
+      publisher: 'Arca',
+      sourceType: 'documentation',
+      content: `Content for ${cid}`,
+      contentHash: `hash-${cid}`,
+      generation: 2,
+      activeGeneration: 2,
+    })
+  }
+
+  const retriever = new SemanticRetriever({
+    embeddingProvider,
+    vectorSearchProvider,
+    hydrationProvider,
+  })
+
+  const result = await retriever.retrieve({
+    query: 'identical scores query',
+    topK: 5,
+  })
+
+  assert.equal(result.chunks.length, 3)
+  // Verify deterministic chunkId alphabetical tie-break
+  assert.equal(result.chunks[0]?.chunkId, 'chk-a-initial')
+  assert.equal(result.chunks[1]?.chunkId, 'chk-m-middle')
+  assert.equal(result.chunks[2]?.chunkId, 'chk-z-final')
+})
