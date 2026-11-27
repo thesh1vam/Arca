@@ -241,7 +241,7 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
       WHERE lock_id = ?
         AND owner_id = ?
         AND generation = ?
-        AND expires_at >= ?
+        AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
       RETURNING lock_id, owner_id, generation, acquired_at, renewed_at, expires_at;
     `
     const updateRows = await this.executeWithRetry<D1LockRow>(updateSql, [
@@ -293,7 +293,7 @@ export class D1IngestionLeaseProvider implements IngestionLeaseProvider {
       WHERE lock_id = ?
         AND owner_id = ?
         AND generation = ?
-        AND expires_at >= ?
+        AND (expires_at >= (unixepoch() * 1000) AND expires_at >= ?)
       RETURNING lock_id;
     `
     const deleteRows = await this.executeWithRetry<{ readonly lock_id: string }>(deleteSql, [
