@@ -14,6 +14,9 @@ import assert from 'node:assert/strict'
 import { serializeSignedCookie } from 'better-call'
 import {
   createAuth,
+  getAuth,
+  resetAuthInstance,
+  AuthInfrastructureError,
   authenticateRequest,
   getAuthSession,
   createUnauthorizedResponse,
@@ -946,4 +949,71 @@ test('AUTH-34: resolveCloudflareEnv extracts OAuth and auth variables from runti
 
   // Verify that CloudflareEnv interface and resolver support OAuth variables
   assert.ok(typeof env === 'object')
+})
+
+test('AUTH-35: getAuth reads secrets and baseURL from CloudflareEnv edge override', async () => {
+  resetAuthInstance()
+  const customEdgeSecret = 'custom-edge-secret-at-least-32-chars-long!'
+  const customEdgeClientId = 'custom-edge-google-client-id.apps.googleusercontent.com'
+  const customEdgeClientSecret = 'GOCSPX-custom-edge-secret'
+  const customEdgeUrl = 'https://custom.arca.dev'
+
+  const auth = await getAuth({
+    BETTER_AUTH_SECRET: customEdgeSecret,
+    BETTER_AUTH_URL: customEdgeUrl,
+    GOOGLE_CLIENT_ID: customEdgeClientId,
+    GOOGLE_CLIENT_SECRET: customEdgeClientSecret,
+  })
+
+  assert.ok(auth, 'Auth instance should be created from edge env override')
+
+  const signInReq = new Request('https://custom.arca.dev/api/auth/sign-in/social', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'google',
+      callbackURL: '/',
+    }),
+  })
+
+  const res = await auth.handler(signInReq)
+  assert.equal(res.status, 200)
+
+  const body = (await res.json()) as { url: string; redirect: boolean }
+  assert.equal(body.redirect, true)
+  assert.ok(body.url.startsWith('https://accounts.google.com/o/oauth2/v2/auth'))
+
+  const parsedUrl = new URL(body.url)
+  assert.equal(parsedUrl.searchParams.get('client_id'), customEdgeClientId)
+  assert.equal(parsedUrl.searchParams.get('redirect_uri'), 'https://custom.arca.dev/api/auth/callback/google')
+})
+
+test('AUTH-36: getAuth throws AuthInfrastructureError when D1 binding is missing outside test environments', async () => {
+  resetAuthInstance()
+  const origNodeEnv = process.env.NODE_ENV
+  try {
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+
+    await assert.rejects(
+      async () => {
+        await getAuth({
+          BETTER_AUTH_SECRET: TEST_SECRET,
+          BETTER_AUTH_URL: 'https://production.arca.dev',
+          GOOGLE_CLIENT_ID: TEST_CLIENT_ID,
+          GOOGLE_CLIENT_SECRET: TEST_CLIENT_SECRET,
+        })
+      },
+      (err: unknown) => {
+        assert.ok(err instanceof AuthInfrastructureError)
+        assert.equal(
+          err.message,
+          'Cloudflare D1 binding (env.DB) is required for authentication in production.'
+        )
+        return true
+      }
+    )
+  } finally {
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = origNodeEnv
+    resetAuthInstance()
+  }
 })
