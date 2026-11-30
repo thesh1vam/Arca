@@ -84,8 +84,16 @@ export async function POST(request: Request): Promise<Response> {
   const startTime = Date.now()
   const requestId = resolveRequestId(request)
 
-  // 1. Mandatory CRON_SECRET Authentication: Fail closed if not configured or mismatched
-  const cronSecret = process.env.CRON_SECRET
+  // 1. Resolve Cloudflare environment and bindings
+  let env: Awaited<ReturnType<typeof resolveCloudflareEnv>> | undefined
+  try {
+    env = await resolveCloudflareEnv()
+  } catch {
+    // Non-fatal; env will be undefined
+  }
+
+  // 2. Mandatory CRON_SECRET Authentication: Fail closed if not configured or mismatched
+  const cronSecret = env?.CRON_SECRET ?? process.env.CRON_SECRET
   if (!cronSecret) {
     emitStructuredLog({
       timestamp: new Date().toISOString(),
@@ -133,11 +141,7 @@ export async function POST(request: Request): Promise<Response> {
     )
   }
 
-  // 2. Resolve Cloudflare environment and bindings
-  let env: Awaited<ReturnType<typeof resolveCloudflareEnv>>
-  try {
-    env = await resolveCloudflareEnv()
-  } catch {
+  if (!env) {
     return Response.json(
       {
         success: false,
