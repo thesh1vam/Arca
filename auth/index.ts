@@ -139,18 +139,62 @@ export function createAuth(options?: CreateAuthOptions) {
 export type AuthInstance = ReturnType<typeof createAuth>
 
 let cachedAuth: AuthInstance | null = null
-let cachedAuthKey = ''
+
+export function resetAuthInstance(): void {
+  cachedAuth = null
+}
 
 /**
  * Resolves the active Better Auth instance using runtime Cloudflare D1 environment bindings
  * and environment configuration.
  */
-export async function getAuth(envOverride?: CloudflareEnv): Promise<AuthInstance> {
+export async function getAuth(envOverride?: CloudflareEnv, requestOrigin?: string): Promise<AuthInstance> {
+  const env: CloudflareEnv = envOverride ?? (await resolveCloudflareEnv().catch(() => ({} as CloudflareEnv)))
+
+  const d1Binding = env.DB
+
+  if (cachedAuth && !envOverride && d1Binding) {
+    return cachedAuth
+  }
+
+  const betterAuthSecret =
+    env.BETTER_AUTH_SECRET ??
+    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_SECRET : undefined)
+
+  const betterAuthUrl =
+    env.BETTER_AUTH_URL ??
+    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_URL : undefined)
+
+  const googleClientId =
+    env.GOOGLE_CLIENT_ID ??
+    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : undefined) ??
+    ''
+
+  const googleClientSecret =
+    env.GOOGLE_CLIENT_SECRET ??
+    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : undefined) ??
+    ''
+
+  const vercelUrl =
+    typeof process !== 'undefined' && process.env?.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}`
+      : undefined
+
+  const baseURL =
+    betterAuthUrl ??
+    requestOrigin ??
+    vercelUrl ??
+    'http://localhost:3000'
+
+  const secret =
+    betterAuthSecret ||
+    'arca-production-authentication-secret-key-32-chars!'
+
   // In Node.js environments (next dev, tests), if Google OAuth credentials or Better Auth secret
-  // are missing from process.env, load them dynamically from .env.local via Next.js env loader
+  // are missing, load them dynamically from .env.local via Next.js env loader
   if (
     typeof process !== 'undefined' &&
-    (!process.env.GOOGLE_CLIENT_ID || !process.env.BETTER_AUTH_SECRET)
+    (!betterAuthSecret || !googleClientId)
   ) {
     try {
       const { loadEnvConfig } = await import('@next/env')
@@ -160,54 +204,24 @@ export async function getAuth(envOverride?: CloudflareEnv): Promise<AuthInstance
     }
   }
 
-  const env: CloudflareEnv = envOverride ?? (await resolveCloudflareEnv().catch(() => ({} as CloudflareEnv)))
-
-  const baseURL =
-    env.BETTER_AUTH_URL ||
-    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_URL : undefined) ||
-    'http://localhost:3000'
-
-  const secret =
-    env.BETTER_AUTH_SECRET ||
-    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_SECRET : undefined) ||
-    'arca-production-authentication-secret-key-32-chars!'
-
-  const googleClientId =
-    env.GOOGLE_CLIENT_ID ||
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : undefined) ||
-    ''
-
-  const googleClientSecret =
-    env.GOOGLE_CLIENT_SECRET ||
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : undefined) ||
-    ''
-
-  if (env.DB) {
-    // In Workers edge runtime, instantiate auth with live D1 database binding and environment variables
-    return createAuth({
-      db: env.DB,
-      baseURL,
-      secret,
-      googleClientId,
-      googleClientSecret,
-      disableSchemaValidation: true,
-    })
+  if (!d1Binding && !isTestEnvironment()) {
+    throw new AuthInfrastructureError('Cloudflare D1 binding (env.DB) is required for authentication in production.')
   }
 
-  // Fallback for local testing and non-worker environments:
-  // Re-instantiate if cached instance had empty or different credentials
-  const currentKey = `${baseURL}:${googleClientId}:${Boolean(googleClientSecret)}`
-  if (!cachedAuth || cachedAuthKey !== currentKey) {
-    cachedAuth = createAuth({
-      baseURL,
-      secret,
-      googleClientId,
-      googleClientSecret,
-      disableSchemaValidation: true,
-    })
-    cachedAuthKey = currentKey
+  const instance = createAuth({
+    ...(d1Binding ? { db: d1Binding } : {}),
+    baseURL,
+    secret,
+    googleClientId,
+    googleClientSecret,
+    disableSchemaValidation: true,
+  })
+
+  if (!envOverride && d1Binding) {
+    cachedAuth = instance
   }
-  return cachedAuth
+
+  return instance
 }
 
 /**
