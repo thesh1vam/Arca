@@ -305,8 +305,8 @@ export function createInfrastructureProviders(env?: CloudflareEnv): Infrastructu
   // 2. Vector Search Provider
   let vectorSearchProvider: CloudflareVectorSearchProvider
   const vectorizeBinding = env.VECTORIZE ?? env.VECTOR_INDEX
-  if (vectorizeBinding) {
-    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: vectorizeBinding as VectorizeIndexBinding })
+  if (isValidVectorizeIndex(vectorizeBinding)) {
+    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: vectorizeBinding })
   } else if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
     const vectorizeIndexName =
       env.CLOUDFLARE_VECTORIZE_INDEX_NAME && env.CLOUDFLARE_VECTORIZE_INDEX_NAME.trim().length > 0
@@ -318,6 +318,8 @@ export function createInfrastructureProviders(env?: CloudflareEnv): Infrastructu
       apiToken: env.CLOUDFLARE_API_TOKEN,
       vectorizeIndexName,
     })
+  } else if (vectorizeBinding && typeof vectorizeBinding === 'object') {
+    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: vectorizeBinding as VectorizeIndexBinding })
   } else {
     throw new GenerationProviderError(
       'Vectorize provider not configured. Ensure "VECTORIZE" binding is defined in wrangler.jsonc for Worker runtime or set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in environment for local Node development.',
