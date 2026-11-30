@@ -51,6 +51,11 @@ export function getStatusFallback(
         code: 'INVALID_INPUT',
         message: fallbackMessage || 'Invalid request. Please check your input and try again.',
       }
+    case 401:
+      return {
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required. Please sign in with Google.',
+      }
     case 404:
       return {
         code: 'RESOURCE_NOT_FOUND',
@@ -90,10 +95,20 @@ export function getStatusFallback(
   }
 }
 
+function extractHeaderRetryAfter(res: Response): number | undefined {
+  const retryAfterHeader = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null
+  const parsedHeaderSeconds = retryAfterHeader ? Number(retryAfterHeader.trim()) : undefined
+  return typeof parsedHeaderSeconds === 'number' && Number.isSafeInteger(parsedHeaderSeconds) && parsedHeaderSeconds > 0
+    ? parsedHeaderSeconds
+    : undefined
+}
+
 export async function parseApiResponse<T>(
   res: Response,
   fallbackMessage?: string
 ): Promise<ApiResponse<T>> {
+  const validHeaderSeconds = extractHeaderRetryAfter(res)
+
   let rawText = ''
   try {
     rawText = await res.text()
@@ -108,6 +123,7 @@ export async function parseApiResponse<T>(
         code: fallback.code,
         message: fallback.message,
         statusCode: res.status || 500,
+        retryAfterSeconds: validHeaderSeconds,
       },
     }
   }
@@ -122,6 +138,7 @@ export async function parseApiResponse<T>(
         code: fallback.code,
         message: fallback.message,
         statusCode: res.status || 500,
+        retryAfterSeconds: validHeaderSeconds,
       },
     }
   }
@@ -138,6 +155,7 @@ export async function parseApiResponse<T>(
         code: fallback.code,
         message: fallback.message,
         statusCode: res.status || 500,
+        retryAfterSeconds: validHeaderSeconds,
       },
     }
   }
@@ -150,6 +168,7 @@ export async function parseApiResponse<T>(
         code: fallback.code,
         message: fallback.message,
         statusCode: res.status || 500,
+        retryAfterSeconds: validHeaderSeconds,
       },
     }
   }
@@ -186,13 +205,6 @@ export async function parseApiResponse<T>(
         ? errorObj.statusCode
         : res.status || 500
 
-    const retryAfterHeader = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null
-    const parsedHeaderSeconds = retryAfterHeader ? Number(retryAfterHeader.trim()) : undefined
-    const validHeaderSeconds =
-      typeof parsedHeaderSeconds === 'number' && Number.isSafeInteger(parsedHeaderSeconds) && parsedHeaderSeconds > 0
-        ? parsedHeaderSeconds
-        : undefined
-
     return {
       success: false,
       error: {
@@ -214,12 +226,6 @@ export async function parseApiResponse<T>(
 
   // Arbitrary JSON that does not match expected envelope shape
   const fallback = getStatusFallback(res.status, fallbackMessage)
-  const retryAfterHeader = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null
-  const parsedHeaderSeconds = retryAfterHeader ? Number(retryAfterHeader.trim()) : undefined
-  const validHeaderSeconds =
-    typeof parsedHeaderSeconds === 'number' && Number.isSafeInteger(parsedHeaderSeconds) && parsedHeaderSeconds > 0
-      ? parsedHeaderSeconds
-      : undefined
 
   return {
     success: false,
