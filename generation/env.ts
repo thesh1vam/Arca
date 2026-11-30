@@ -20,7 +20,7 @@ import type { VectorizeIndexBinding } from '../retrieval/vector-search.ts'
 import { CloudflareWorkersAIGenerationProvider } from './provider.ts'
 import { GenerationProviderError } from './types.ts'
 
-export type VectorizeIndex = VectorizeIndexBinding | { query?: (...args: any[]) => any; [key: string]: unknown }
+export type VectorizeIndex = VectorizeIndexBinding | { query?: (...args: any[]) => any;[key: string]: unknown }
 
 export interface CloudflareEnv {
   readonly AI?: unknown
@@ -306,7 +306,7 @@ export function createInfrastructureProviders(env?: CloudflareEnv): Infrastructu
   let vectorSearchProvider: CloudflareVectorSearchProvider
   const vectorizeBinding = env.VECTORIZE ?? env.VECTOR_INDEX
   if (isValidVectorizeIndex(vectorizeBinding)) {
-    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: vectorizeBinding })
+    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: vectorizeBinding as VectorizeIndexBinding })
   } else if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
     const vectorizeIndexName =
       env.CLOUDFLARE_VECTORIZE_INDEX_NAME && env.CLOUDFLARE_VECTORIZE_INDEX_NAME.trim().length > 0
