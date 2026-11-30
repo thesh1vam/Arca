@@ -311,5 +311,57 @@ test('getProcessEnvFallback captures CRON_SECRET, BETTER_AUTH, and Vectorize can
   }
 })
 
+test('createInfrastructureProviders wires native bindings when both native bindings and REST credentials are supplied', () => {
+  const mockAiBinding = {
+    run: async () => ({ shape: [1, 768], data: [new Array(768).fill(0.1)] }),
+  }
+  const mockVectorizeBinding = {
+    query: async () => ({ count: 0, matches: [] }),
+  }
+  const mockDbBinding = {
+    prepare: () => ({
+      bind: () => ({
+        all: async () => ({ results: [], success: true }),
+      }),
+    }),
+  }
+
+  const env: CloudflareEnv = {
+    AI: mockAiBinding,
+    VECTORIZE: mockVectorizeBinding,
+    DB: mockDbBinding,
+    CLOUDFLARE_ACCOUNT_ID: 'acc-should-be-ignored-in-favor-of-native',
+    CLOUDFLARE_API_TOKEN: 'tok-should-be-ignored-in-favor-of-native',
+    CLOUDFLARE_D1_DATABASE_ID: 'd1-should-be-ignored',
+    CLOUDFLARE_VECTORIZE_INDEX_NAME: 'arca-should-be-ignored',
+  }
+
+  const providers = createInfrastructureProviders(env)
+
+  // Verify vector search provider selected native binding
+  const vectorConfig = (providers.vectorSearchProvider as unknown as { config: Record<string, unknown> }).config
+  assert.ok('binding' in vectorConfig, 'vectorSearchProvider must configure native binding')
+  assert.equal(vectorConfig.binding, mockVectorizeBinding)
+  assert.equal('accountId' in vectorConfig, false, 'vectorSearchProvider must not configure REST credentials')
+
+  // Verify hydration provider selected native binding
+  const hydrationConfig = (providers.hydrationProvider as unknown as { config: Record<string, unknown> }).config
+  assert.ok('binding' in hydrationConfig, 'hydrationProvider must configure native binding')
+  assert.equal(hydrationConfig.binding, mockDbBinding)
+  assert.equal('accountId' in hydrationConfig, false, 'hydrationProvider must not configure REST credentials')
+
+  // Verify embedding provider selected native binding
+  const embeddingInstance = providers.embeddingProvider as unknown as { binding?: unknown; accountId?: string }
+  assert.equal(embeddingInstance.binding, mockAiBinding, 'embeddingProvider must configure native binding')
+  assert.equal(embeddingInstance.accountId, '', 'embeddingProvider must not configure REST credentials')
+
+  // Verify generation provider selected native binding
+  const generationConfig = (providers.generationProvider as unknown as { config: Record<string, unknown> }).config
+  assert.ok('binding' in generationConfig, 'generationProvider must configure native binding')
+  assert.equal(generationConfig.binding, mockAiBinding)
+  assert.equal('accountId' in generationConfig, false, 'generationProvider must not configure REST credentials')
+})
+
+
 
 
