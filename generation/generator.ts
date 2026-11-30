@@ -24,12 +24,15 @@ import { verifyArchitectureIntegrity } from './integrity.ts'
 import { parseGenerationJson } from './parser.ts'
 import {
   buildArchitecturePrompt,
+  buildGenerationCorrectionPrompt,
   buildSelfConnectionCorrectionPrompt,
 } from './prompt.ts'
 import type { GenerationProvider, GenerationUsage, EmbeddingTelemetry } from './types.ts'
 import {
+  ArchitectureGroundingError,
   ArchitectureValidationError,
   GenerationError,
+  GenerationParsingError,
   GenerationProviderError,
 } from './types.ts'
 
@@ -208,7 +211,7 @@ export class ArchitectureGenerator {
     // 3. Construct Grounded Prompt
     const basePrompt = buildArchitecturePrompt(requirements, retrievalResult, options)
 
-    // 4. Generate with controlled recovery for self-connections (bounded to at most 1 recovery attempt)
+    // 4. Generate with controlled recovery (bounded to at most 1 recovery attempt)
     let currentPrompt = basePrompt
     const MAX_ATTEMPTS = 2
 
@@ -224,60 +227,91 @@ export class ArchitectureGenerator {
         onUsage: executionOptions?.onUsage,
       })
 
-      // 5. Defensively Parse Output JSON
-      const parsedJson = parseGenerationJson(rawOutput)
-      const candidateArchitecture = this.normalizeCandidateArchitecture(
-        parsedJson,
-        requirements
-      )
-
-      // 6. Schema Validation with Zod architectureSchema
-      const schemaValidation = architectureSchema.safeParse(candidateArchitecture)
-      if (!schemaValidation.success) {
-        const details = schemaValidation.error.issues.map((i) => ({
-          field: i.path.join('.'),
-          message: i.message,
-          code: i.code,
-        }))
-        throw new ArchitectureValidationError(
-          'Generated architecture violated canonical schema constraints.',
-          details,
-          'output'
+      try {
+        // 5. Defensively Parse Output JSON
+        const parsedJson = parseGenerationJson(rawOutput)
+        const candidateArchitecture = this.normalizeCandidateArchitecture(
+          parsedJson,
+          requirements
         )
-      }
 
-      // Check for self-connections
-      const selfConnections = (schemaValidation.data.connections ?? [])
-        .filter((conn) => conn.sourceComponentId === conn.targetComponentId)
-        .map((conn) => ({
-          id: conn.id,
-          componentId: conn.sourceComponentId,
-        }))
+        // 6. Schema Validation with Zod architectureSchema
+        const schemaValidation = architectureSchema.safeParse(candidateArchitecture)
+        if (!schemaValidation.success) {
+          const details = schemaValidation.error.issues.map((i) => ({
+            field: i.path.join('.'),
+            message: i.message,
+            code: i.code,
+          }))
+          throw new ArchitectureValidationError(
+            'Generated architecture violated canonical schema constraints.',
+            details,
+            'output'
+          )
+        }
 
-      if (selfConnections.length > 0 && attempt === 0) {
-        if (executionOptions?.signal?.aborted) {
+        // Check for self-connections
+        const selfConnections = (schemaValidation.data.connections ?? [])
+          .filter((conn) => conn.sourceComponentId === conn.targetComponentId)
+          .map((conn) => ({
+            id: conn.id,
+            componentId: conn.sourceComponentId,
+          }))
+
+        if (selfConnections.length > 0 && attempt === 0) {
+          if (executionOptions?.signal?.aborted) {
+            const abortErr = new Error('This operation was aborted')
+            abortErr.name = 'AbortError'
+            throw abortErr
+          }
+          // Attempt bounded corrective recovery with directive identifying invalid connections and violated constraint
+          currentPrompt = buildSelfConnectionCorrectionPrompt(basePrompt, selfConnections)
+          continue
+        }
+
+        // 7. Cross-Field Semantic Integrity & Citation Grounding Verification
+        // If self-connections persist on the recovery attempt (attempt === 1), verifyArchitectureIntegrity
+        // will throw the canonical ArchitectureIntegrityError.
+        const { architecture, resolvedCitations } = verifyArchitectureIntegrity(
+          schemaValidation.data,
+          requirements,
+          retrievalResult.citations
+        )
+
+        // 8. Return Validated Generation Response
+        return {
+          architecture,
+          citations: resolvedCitations,
+        }
+      } catch (err) {
+        if (
+          executionOptions?.signal?.aborted ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
           const abortErr = new Error('This operation was aborted')
           abortErr.name = 'AbortError'
           throw abortErr
         }
-        // Attempt bounded corrective recovery with directive identifying invalid connections and violated constraint
-        currentPrompt = buildSelfConnectionCorrectionPrompt(basePrompt, selfConnections)
-        continue
-      }
 
-      // 7. Cross-Field Semantic Integrity & Citation Grounding Verification
-      // If self-connections persist on the recovery attempt (attempt === 1), verifyArchitectureIntegrity
-      // will throw the canonical ArchitectureIntegrityError.
-      const { architecture, resolvedCitations } = verifyArchitectureIntegrity(
-        schemaValidation.data,
-        requirements,
-        retrievalResult.citations
-      )
+        const isRecoverable =
+          attempt === 0 &&
+          (err instanceof GenerationParsingError ||
+            (err instanceof ArchitectureValidationError && err.stage === 'output') ||
+            err instanceof ArchitectureGroundingError)
 
-      // 8. Return Validated Generation Response
-      return {
-        architecture,
-        citations: resolvedCitations,
+        if (isRecoverable) {
+          const errorReason =
+            err instanceof ArchitectureValidationError && err.details && err.details.length > 0
+              ? `${err.message} Issues: ${err.details.map((d) => `${d.field ? `${d.field}: ` : ''}${d.message}`).join(', ')}`
+              : err instanceof Error
+                ? err.message
+                : String(err)
+
+          currentPrompt = buildGenerationCorrectionPrompt(basePrompt, errorReason)
+          continue
+        }
+
+        throw err
       }
     }
 
