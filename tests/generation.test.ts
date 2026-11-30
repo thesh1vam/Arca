@@ -23,6 +23,7 @@ import {
   buildArchitecturePrompt,
   buildRetrievalQueryFromRequirements,
   CloudflareWorkersAIGenerationProvider,
+  extractResponseText,
   GenerationParsingError,
   GenerationProviderError,
   MockGenerationProvider,
@@ -1301,3 +1302,243 @@ test('CloudflareWorkersAIGenerationProvider extracts text from nested result.cho
   const output = await provider.generate({ systemPrompt: 'Sys', userPrompt: 'Usr' })
   assert.equal(output, '{"nested": "success"}')
 })
+
+test('extractResponseText serializes non-null plain object response to JSON string', () => {
+  const result1 = extractResponseText({ response: { id: 'arch-1' } })
+  assert.equal(result1, JSON.stringify({ id: 'arch-1' }))
+
+  const result2 = extractResponseText({ result: { response: { system: 'distributed' } } })
+  assert.equal(result2, JSON.stringify({ system: 'distributed' }))
+
+  const result3 = extractResponseText({
+    choices: [{ message: { content: { key: 'value' } } }],
+  })
+  assert.equal(result3, JSON.stringify({ key: 'value' }))
+})
+
+test('ArchitectureGenerator retries and recovers on attempt 1 when attempt 0 emits invalid JSON (GenerationParsingError)', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  const invalidJson = 'Not valid JSON at all { unclosed'
+  const validArchJson = JSON.stringify({
+    id: 'arch-recovered-1',
+    title: 'Recovered Architecture',
+    summary: 'Successfully recovered from parsing failure',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-gw',
+        name: 'Gateway',
+        type: 'gateway',
+        description: 'Edge API gateway',
+        rationale: 'Ingress routing',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+      {
+        id: 'cmp-svc',
+        name: 'Service',
+        type: 'service',
+        description: 'Business service',
+        rationale: 'Processing',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+    ],
+    connections: [
+      {
+        id: 'conn-gw-svc',
+        sourceComponentId: 'cmp-gw',
+        targetComponentId: 'cmp-svc',
+        protocol: 'https',
+        description: 'Dispatches calls',
+      },
+    ],
+    dataFlows: [],
+    risks: [],
+  })
+
+  generationProvider.setMockResponses([invalidJson, validArchJson])
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  const usages: unknown[] = []
+  const result = await generator.generate(
+    { requirements: reqs },
+    { onUsage: (u) => usages.push(u) }
+  )
+
+  assert.ok(result.architecture)
+  assert.equal(result.architecture.id, 'arch-recovered-1')
+  assert.equal(generationProvider.capturedPrompts.length, 2)
+
+  // Verify the second prompt contained corrective directives for parsing error
+  const secondPrompt = generationProvider.capturedPrompts[1]!
+  assert.ok(secondPrompt.userPrompt.includes('CRITICAL REGENERATION DIRECTIVE: FIX PREVIOUS ERRORS'))
+  assert.ok(secondPrompt.userPrompt.includes('OUTPUT FORMAT: Output ONLY valid, raw JSON'))
+})
+
+test('ArchitectureGenerator retries and recovers on attempt 1 when attempt 0 emits ungrounded citation ID (ArchitectureGroundingError)', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  const ungroundedArchJson = JSON.stringify({
+    id: 'arch-ungrounded-1',
+    title: 'Ungrounded Architecture',
+    summary: 'Cites nonexistent citation chunk',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-gw',
+        name: 'Gateway',
+        type: 'gateway',
+        description: 'Edge API gateway',
+        rationale: 'Ingress routing',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chunk-invented-phantom'],
+      },
+    ],
+    connections: [],
+    dataFlows: [],
+    risks: [],
+  })
+
+  const validGroundedArchJson = JSON.stringify({
+    id: 'arch-grounded-1',
+    title: 'Grounded Architecture',
+    summary: 'Cites valid authentic chunk',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-gw',
+        name: 'Gateway',
+        type: 'gateway',
+        description: 'Edge API gateway',
+        rationale: 'Ingress routing',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chk-dynamo-001'],
+      },
+    ],
+    connections: [],
+    dataFlows: [],
+    risks: [],
+  })
+
+  generationProvider.setMockResponses([ungroundedArchJson, validGroundedArchJson])
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  const result = await generator.generate({ requirements: reqs })
+
+  assert.ok(result.architecture)
+  assert.equal(result.architecture.id, 'arch-grounded-1')
+  assert.equal(generationProvider.capturedPrompts.length, 2)
+
+  const secondPrompt = generationProvider.capturedPrompts[1]!
+  assert.ok(secondPrompt.userPrompt.includes('CRITICAL REGENERATION DIRECTIVE: FIX PREVIOUS ERRORS'))
+  assert.ok(secondPrompt.userPrompt.includes('chunk-invented-phantom'))
+  assert.ok(secondPrompt.userPrompt.includes('CITATION GROUNDING: Reference ONLY valid citation/chunk IDs'))
+})
+
+test('ArchitectureGenerator fails closed and rethrows canonical error when attempt 1 still fails', async () => {
+  const reqs = createSampleRequirements()
+  const { retriever } = setupMockRetriever()
+  const generationProvider = new MockGenerationProvider()
+
+  // Case A: Both attempts fail JSON parsing -> rethrows GenerationParsingError
+  generationProvider.setMockResponses(['broken json 1', 'broken json 2'])
+
+  const generator = new ArchitectureGenerator({
+    retriever,
+    generationProvider,
+  })
+
+  await assert.rejects(
+    async () => {
+      await generator.generate({ requirements: reqs })
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof GenerationParsingError)
+      return true
+    }
+  )
+  assert.equal(generationProvider.capturedPrompts.length, 2, 'Must bound inference to exactly 2 attempts')
+
+  // Case B: Both attempts emit ungrounded citation IDs -> rethrows ArchitectureGroundingError
+  const ungrounded1 = JSON.stringify({
+    id: 'arch-ungrounded-a',
+    title: 'Ungrounded A',
+    summary: 'Cites bad chunk',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-1',
+        name: 'Service',
+        type: 'service',
+        description: 'Desc',
+        rationale: 'Rat',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chunk-bad-1'],
+      },
+    ],
+    connections: [],
+    dataFlows: [],
+    risks: [],
+  })
+  const ungrounded2 = JSON.stringify({
+    id: 'arch-ungrounded-b',
+    title: 'Ungrounded B',
+    summary: 'Still cites bad chunk',
+    assumptions: [],
+    components: [
+      {
+        id: 'cmp-1',
+        name: 'Service',
+        type: 'service',
+        description: 'Desc',
+        rationale: 'Rat',
+        alternatives: [],
+        tradeOffs: [],
+        citationIds: ['chunk-bad-2'],
+      },
+    ],
+    connections: [],
+    dataFlows: [],
+    risks: [],
+  })
+
+  const generationProviderB = new MockGenerationProvider()
+  generationProviderB.setMockResponses([ungrounded1, ungrounded2])
+
+  const generatorB = new ArchitectureGenerator({
+    retriever,
+    generationProvider: generationProviderB,
+  })
+
+  await assert.rejects(
+    async () => {
+      await generatorB.generate({ requirements: reqs })
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof ArchitectureGroundingError)
+      assert.ok(err.message.includes('chunk-bad-2'))
+      return true
+    }
+  )
+  assert.equal(generationProviderB.capturedPrompts.length, 2, 'Must bound inference to exactly 2 attempts')
+})
+
