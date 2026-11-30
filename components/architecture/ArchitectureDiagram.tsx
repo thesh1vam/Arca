@@ -158,7 +158,7 @@ export function ArchitectureDiagram({
         onSelectionChange={handleSelectionChange}
         defaultEdgeOptions={defaultEdgeOptions}
         fitView
-        fitViewOptions={{ padding: 0.15, minZoom: 0.65, maxZoom: 1.1 }}
+        fitViewOptions={{ padding: 0.15, minZoom: 0.2, maxZoom: 1.1 }}
         minZoom={0.2}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
