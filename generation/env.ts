@@ -16,22 +16,30 @@ import {
   D1ChunkHydrationProvider,
   SemanticRetriever,
 } from '../retrieval/index.ts'
+import type { VectorizeIndexBinding } from '../retrieval/vector-search.ts'
 import { CloudflareWorkersAIGenerationProvider } from './provider.ts'
 import { GenerationProviderError } from './types.ts'
 
+export type VectorizeIndex = VectorizeIndexBinding | { query?: (...args: any[]) => any; [key: string]: unknown }
+
 export interface CloudflareEnv {
   readonly AI?: unknown
-  readonly VECTORIZE?: unknown
+  readonly VECTORIZE?: VectorizeIndex
+  readonly VECTOR_INDEX?: VectorizeIndex
   readonly DB?: unknown
+  readonly KV_CACHE?: unknown
   readonly RATE_LIMITER?: unknown
   readonly CLOUDFLARE_ACCOUNT_ID?: string
   readonly CLOUDFLARE_API_TOKEN?: string
   readonly CLOUDFLARE_D1_DATABASE_ID?: string
   readonly CLOUDFLARE_VECTORIZE_INDEX_NAME?: string
+  readonly AI_GATEWAY_ID?: string
+  readonly CRON_SECRET?: string
   readonly BETTER_AUTH_SECRET?: string
   readonly BETTER_AUTH_URL?: string
   readonly GOOGLE_CLIENT_ID?: string
   readonly GOOGLE_CLIENT_SECRET?: string
+  readonly [key: string]: unknown
 }
 
 export interface InfrastructureProviders {
@@ -43,24 +51,113 @@ export interface InfrastructureProviders {
 }
 
 /**
+ * Validates that an object conforms to minimal D1 database interface.
+ */
+export function isValidD1Database(db: unknown): boolean {
+  if (!db || typeof db !== 'object') return false
+  const candidate = db as Record<string, unknown>
+  return typeof candidate.prepare === 'function'
+}
+
+/**
+ * Validates that an object conforms to minimal VectorizeIndex interface.
+ */
+export function isValidVectorizeIndex(index: unknown): index is VectorizeIndex {
+  if (!index || typeof index !== 'object') return false
+  const candidate = index as Record<string, unknown>
+  return typeof candidate.query === 'function'
+}
+
+/**
+ * Validates that an object conforms to minimal Workers AI interface.
+ */
+export function isValidWorkersAi(ai: unknown): boolean {
+  if (!ai || typeof ai !== 'object') return false
+  const candidate = ai as Record<string, unknown>
+  return typeof candidate.run === 'function'
+}
+
+/**
+ * Validates that an object conforms to minimal KVNamespace interface.
+ */
+export function isValidKvNamespace(kv: unknown): boolean {
+  if (!kv || typeof kv !== 'object') return false
+  const candidate = kv as Record<string, unknown>
+  return typeof candidate.get === 'function' && typeof candidate.put === 'function'
+}
+
+/**
+ * Extracts environment configuration and bindings from process.env (Node / Vitest / Next.js local fallback).
+ */
+export function getProcessEnvFallback(): CloudflareEnv {
+  if (typeof process === 'undefined' || !process.env) {
+    return {}
+  }
+
+  const envRecord: Record<string, unknown> = {}
+
+  if (process.env.CLOUDFLARE_ACCOUNT_ID) envRecord.CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID
+  if (process.env.CLOUDFLARE_API_TOKEN) envRecord.CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN
+  if (process.env.CLOUDFLARE_D1_DATABASE_ID) envRecord.CLOUDFLARE_D1_DATABASE_ID = process.env.CLOUDFLARE_D1_DATABASE_ID
+  const vectorizeIndex = process.env.CLOUDFLARE_VECTORIZE_INDEX_NAME || process.env.CLOUDFLARE_VECTORIZE_INDEX
+  if (vectorizeIndex) envRecord.CLOUDFLARE_VECTORIZE_INDEX_NAME = vectorizeIndex
+  if (process.env.AI_GATEWAY_ID) envRecord.AI_GATEWAY_ID = process.env.AI_GATEWAY_ID
+  if (process.env.CRON_SECRET) envRecord.CRON_SECRET = process.env.CRON_SECRET
+  if (process.env.BETTER_AUTH_SECRET) envRecord.BETTER_AUTH_SECRET = process.env.BETTER_AUTH_SECRET
+  if (process.env.BETTER_AUTH_URL) envRecord.BETTER_AUTH_URL = process.env.BETTER_AUTH_URL
+  if (process.env.GOOGLE_CLIENT_ID) envRecord.GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID
+  if (process.env.GOOGLE_CLIENT_SECRET) envRecord.GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET
+
+  // Copy any binding instances if attached to global process.env in mock environments
+  const candidateEnv = process.env as Record<string, unknown>
+  if (isValidWorkersAi(candidateEnv.AI)) {
+    envRecord.AI = candidateEnv.AI
+  }
+  if (isValidVectorizeIndex(candidateEnv.VECTORIZE)) {
+    envRecord.VECTORIZE = candidateEnv.VECTORIZE as VectorizeIndex
+  }
+  if (isValidVectorizeIndex(candidateEnv.VECTOR_INDEX)) {
+    envRecord.VECTOR_INDEX = candidateEnv.VECTOR_INDEX as VectorizeIndex
+  }
+  if (isValidD1Database(candidateEnv.DB)) {
+    envRecord.DB = candidateEnv.DB
+  }
+  if (isValidKvNamespace(candidateEnv.KV_CACHE)) {
+    envRecord.KV_CACHE = candidateEnv.KV_CACHE
+  }
+  if (candidateEnv.RATE_LIMITER) {
+    envRecord.RATE_LIMITER = candidateEnv.RATE_LIMITER
+  }
+
+  return envRecord as CloudflareEnv
+}
+
+/**
+ * Normalizes Vectorize bindings so VECTORIZE and VECTOR_INDEX mirror each other.
+ */
+export function normalizeVectorizeBindings(env: Record<string, unknown>): CloudflareEnv {
+  const hasVectorize = isValidVectorizeIndex(env.VECTORIZE)
+  const hasVectorIndex = isValidVectorizeIndex(env.VECTOR_INDEX)
+
+  if (hasVectorize && !hasVectorIndex) {
+    env.VECTOR_INDEX = env.VECTORIZE
+  } else if (hasVectorIndex && !hasVectorize) {
+    env.VECTORIZE = env.VECTOR_INDEX
+  }
+
+  return env as CloudflareEnv
+}
+
+/**
  * Resolves Cloudflare execution environment by merging native Worker context
  * (via @opennextjs/cloudflare) with server-side process.env fallback.
  */
-export async function resolveCloudflareEnv(): Promise<CloudflareEnv> {
-  const merged: Record<string, unknown> = {}
-
-  // 1. In Node.js environments (next dev, CLI, tests), inspect process.env for credentials and configuration
-  if (typeof process !== 'undefined' && process.env) {
-    if (process.env.CLOUDFLARE_ACCOUNT_ID) merged.CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID
-    if (process.env.CLOUDFLARE_API_TOKEN) merged.CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN
-    if (process.env.CLOUDFLARE_D1_DATABASE_ID) merged.CLOUDFLARE_D1_DATABASE_ID = process.env.CLOUDFLARE_D1_DATABASE_ID
-    const vectorizeIndex = process.env.CLOUDFLARE_VECTORIZE_INDEX_NAME || process.env.CLOUDFLARE_VECTORIZE_INDEX
-    if (vectorizeIndex) merged.CLOUDFLARE_VECTORIZE_INDEX_NAME = vectorizeIndex
-    if (process.env.BETTER_AUTH_SECRET) merged.BETTER_AUTH_SECRET = process.env.BETTER_AUTH_SECRET
-    if (process.env.BETTER_AUTH_URL) merged.BETTER_AUTH_URL = process.env.BETTER_AUTH_URL
-    if (process.env.GOOGLE_CLIENT_ID) merged.GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID
-    if (process.env.GOOGLE_CLIENT_SECRET) merged.GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET
+export async function resolveCloudflareEnv(explicitEnv?: CloudflareEnv): Promise<CloudflareEnv> {
+  if (explicitEnv) {
+    return normalizeVectorizeBindings({ ...explicitEnv })
   }
+
+  const merged: Record<string, unknown> = { ...getProcessEnvFallback() }
 
   // 2. In Cloudflare Workers runtime or OpenNext dev proxy, retrieve native platform context
   try {
@@ -71,13 +168,17 @@ export async function resolveCloudflareEnv(): Promise<CloudflareEnv> {
       // Native edge bindings take precedence
       if (edgeEnv.AI) merged.AI = edgeEnv.AI
       if (edgeEnv.VECTORIZE) merged.VECTORIZE = edgeEnv.VECTORIZE
+      if (edgeEnv.VECTOR_INDEX) merged.VECTOR_INDEX = edgeEnv.VECTOR_INDEX
       if (edgeEnv.DB) merged.DB = edgeEnv.DB
+      if (edgeEnv.KV_CACHE) merged.KV_CACHE = edgeEnv.KV_CACHE
       if (edgeEnv.RATE_LIMITER) merged.RATE_LIMITER = edgeEnv.RATE_LIMITER
       if (edgeEnv.CLOUDFLARE_ACCOUNT_ID) merged.CLOUDFLARE_ACCOUNT_ID = edgeEnv.CLOUDFLARE_ACCOUNT_ID
       if (edgeEnv.CLOUDFLARE_API_TOKEN) merged.CLOUDFLARE_API_TOKEN = edgeEnv.CLOUDFLARE_API_TOKEN
       if (edgeEnv.CLOUDFLARE_D1_DATABASE_ID) merged.CLOUDFLARE_D1_DATABASE_ID = edgeEnv.CLOUDFLARE_D1_DATABASE_ID
       const edgeVectorizeIndex = edgeEnv.CLOUDFLARE_VECTORIZE_INDEX_NAME || edgeEnv.CLOUDFLARE_VECTORIZE_INDEX
       if (edgeVectorizeIndex) merged.CLOUDFLARE_VECTORIZE_INDEX_NAME = edgeVectorizeIndex
+      if (edgeEnv.AI_GATEWAY_ID) merged.AI_GATEWAY_ID = edgeEnv.AI_GATEWAY_ID as string
+      if (edgeEnv.CRON_SECRET) merged.CRON_SECRET = edgeEnv.CRON_SECRET as string
       if (edgeEnv.BETTER_AUTH_SECRET) merged.BETTER_AUTH_SECRET = edgeEnv.BETTER_AUTH_SECRET as string
       if (edgeEnv.BETTER_AUTH_URL) merged.BETTER_AUTH_URL = edgeEnv.BETTER_AUTH_URL as string
       if (edgeEnv.GOOGLE_CLIENT_ID) merged.GOOGLE_CLIENT_ID = edgeEnv.GOOGLE_CLIENT_ID as string
@@ -132,7 +233,36 @@ export async function resolveCloudflareEnv(): Promise<CloudflareEnv> {
     }
   }
 
-  return merged as CloudflareEnv
+  return normalizeVectorizeBindings(merged)
+}
+
+/**
+ * Diagnostic summary of available Cloudflare bindings.
+ * Sanitizes all output to prevent secret leakage.
+ */
+export interface BindingDiagnostics {
+  readonly hasWorkersAi: boolean
+  readonly hasVectorize: boolean
+  readonly hasD1: boolean
+  readonly hasKvCache: boolean
+  readonly hasRateLimiter: boolean
+  readonly hasRestApiToken: boolean
+  readonly hasAccountId: boolean
+  readonly hasAiGateway: boolean
+}
+
+export function inspectBindings(env?: CloudflareEnv): BindingDiagnostics {
+  const e = env ?? {}
+  return {
+    hasWorkersAi: isValidWorkersAi(e.AI),
+    hasVectorize: isValidVectorizeIndex(e.VECTORIZE) || isValidVectorizeIndex(e.VECTOR_INDEX),
+    hasD1: isValidD1Database(e.DB),
+    hasKvCache: isValidKvNamespace(e.KV_CACHE),
+    hasRateLimiter: Boolean(e.RATE_LIMITER),
+    hasRestApiToken: Boolean(e.CLOUDFLARE_API_TOKEN && e.CLOUDFLARE_API_TOKEN.trim().length > 0),
+    hasAccountId: Boolean(e.CLOUDFLARE_ACCOUNT_ID && e.CLOUDFLARE_ACCOUNT_ID.trim().length > 0),
+    hasAiGateway: Boolean(e.AI_GATEWAY_ID && e.AI_GATEWAY_ID.trim().length > 0),
+  }
 }
 
 /**
@@ -174,9 +304,9 @@ export function createInfrastructureProviders(env?: CloudflareEnv): Infrastructu
 
   // 2. Vector Search Provider
   let vectorSearchProvider: CloudflareVectorSearchProvider
-  if (env.VECTORIZE) {
-    // @ts-expect-error OpenNext / Cloudflare binding type
-    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: env.VECTORIZE })
+  const vectorizeBinding = env.VECTORIZE ?? env.VECTOR_INDEX
+  if (vectorizeBinding) {
+    vectorSearchProvider = new CloudflareVectorSearchProvider({ binding: vectorizeBinding as VectorizeIndexBinding })
   } else if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
     const vectorizeIndexName =
       env.CLOUDFLARE_VECTORIZE_INDEX_NAME && env.CLOUDFLARE_VECTORIZE_INDEX_NAME.trim().length > 0
