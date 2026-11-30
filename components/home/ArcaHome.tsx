@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { TopNavBar, Footer } from '@/components/shell'
 import type { GenerateArchitectureResponse } from '@/contracts/architecture'
@@ -41,10 +41,20 @@ export function ArcaHome() {
   const [prompt, setPrompt] = useState('')
   const [isSynthesizing, setIsSynthesizing] = useState(false)
   const latestRequestIdRef = useRef<number>(0)
-  const { goToWorkspace } = useUiState()
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const { goToWorkspace, goToSignIn } = useUiState()
   const { setArchitecture, clearArchitecture, setGenerationRequest } = useArchitectureState()
   const { setRequirements, clearRequirements } = useRequirementsState()
   const { clearSelectedComponent } = useSelectionState()
+
+  // Abort any active generation request when unmounting
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+    }
+  }, [])
 
   const handlePopulate = (text: string) => {
     setPrompt(text)
@@ -55,6 +65,13 @@ export function ArcaHome() {
 
     const reqStartedAt = Date.now()
     latestRequestIdRef.current = reqStartedAt
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+    }
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
     setIsSynthesizing(true)
 
     // Clear any prior architecture, requirements, and selection so failed generations never present stale models
@@ -68,6 +85,8 @@ export function ArcaHome() {
       const res = await fetch('/api/architecture/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        signal: controller.signal,
         body: JSON.stringify({
           requirements: {
             id: `req-${reqStartedAt}`,
@@ -81,8 +100,8 @@ export function ArcaHome() {
         }),
       })
 
-      // Guard against stale response if a newer submission was made
-      if (latestRequestIdRef.current !== reqStartedAt) {
+      // Guard against stale response if a newer submission was made or request was aborted
+      if (latestRequestIdRef.current !== reqStartedAt || controller.signal.aborted) {
         return
       }
 
@@ -91,7 +110,7 @@ export function ArcaHome() {
         'Failed to synthesize architecture.'
       )
 
-      if (latestRequestIdRef.current !== reqStartedAt) {
+      if (latestRequestIdRef.current !== reqStartedAt || controller.signal.aborted) {
         return
       }
 
@@ -117,14 +136,42 @@ export function ArcaHome() {
       } else {
         clearArchitecture()
         clearRequirements()
-        const errorMsg =
+
+        if (
+          !data.success &&
+          (data.error?.statusCode === 401 || data.error?.code === 'UNAUTHORIZED')
+        ) {
+          setGenerationRequest(
+            createErrorRequest(
+              data.error.message || 'Authentication required. Please sign in with Google.',
+              reqStartedAt
+            )
+          )
+          goToSignIn()
+          return
+        }
+
+        let errorMsg =
           !data.success && data.error?.message
             ? data.error.message
             : 'Failed to synthesize architecture.'
+
+        if (
+          !data.success &&
+          data.error?.retryAfterSeconds &&
+          !errorMsg.includes(`Retry in ${data.error.retryAfterSeconds}s`)
+        ) {
+          errorMsg = `${errorMsg} (Retry in ${data.error.retryAfterSeconds}s)`
+        }
+
         setGenerationRequest(createErrorRequest(errorMsg, reqStartedAt))
       }
     } catch (err) {
-      if (latestRequestIdRef.current !== reqStartedAt || isAbortError(err)) {
+      if (
+        latestRequestIdRef.current !== reqStartedAt ||
+        controller.signal.aborted ||
+        isAbortError(err)
+      ) {
         return
       }
       clearArchitecture()
@@ -136,7 +183,7 @@ export function ArcaHome() {
         )
       )
     } finally {
-      if (latestRequestIdRef.current === reqStartedAt) {
+      if (latestRequestIdRef.current === reqStartedAt && !controller.signal.aborted) {
         setIsSynthesizing(false)
       }
     }
