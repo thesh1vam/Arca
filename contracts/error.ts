@@ -11,6 +11,10 @@
 export type ApiErrorCode =
   /** Malformed request payload, invalid parameters, or domain validation failure (HTTP 400) */
   | 'INVALID_INPUT'
+  /** Authentication required or session token invalid/expired (HTTP 401) */
+  | 'UNAUTHORIZED'
+  /** Authentication infrastructure failure (HTTP 503) */
+  | 'AUTH_INFRASTRUCTURE_ERROR'
   /** Specified resource or component identifier was not found in context (HTTP 404) */
   | 'RESOURCE_NOT_FOUND'
   /** Request quota or rate threshold exceeded on application rate limiter (HTTP 429) */
