@@ -15,7 +15,7 @@ import type { QaRequest, QaResponse } from '@/contracts/qa'
 import type { Architecture } from '@/domain/architecture'
 import type { Citation } from '@/domain/citation'
 import { sanitizeCitationUrl } from '@/utils/url'
-import { useQaState } from '@/state'
+import { useQaState, useUiState } from '@/state'
 import { createErrorRequest, createPendingRequest, createSuccessRequest } from '@/state/request'
 
 function getCanonicalUrl(cite: Citation): string | undefined {
@@ -74,6 +74,7 @@ export function ArchitectureQaDrawer({
 }: ArchitectureQaDrawerProps) {
   const { messages, currentQuestion, setCurrentQuestion, addMessage, setQaRequest } =
     useQaState()
+  const { goToSignIn } = useUiState()
 
   const [inputQuestion, setInputQuestion] = useState(currentQuestion)
   const [scopeToComponent, setScopeToComponent] = useState(Boolean(selectedComponentId))
@@ -184,6 +185,7 @@ export function ArchitectureQaDrawer({
       const res = await fetch('/api/qa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         signal: controller.signal,
         body: JSON.stringify(payload),
       })
@@ -220,10 +222,31 @@ export function ArchitectureQaDrawer({
         })
         setQaRequest(createSuccessRequest(startedAt))
       } else {
-        const err =
+        if (
+          !data.success &&
+          (data.error?.statusCode === 401 || data.error?.code === 'UNAUTHORIZED')
+        ) {
+          const authErr =
+            data.error.message || 'Authentication required. Please sign in with Google.'
+          setErrorMessage(authErr)
+          setQaRequest(createErrorRequest(authErr, startedAt))
+          goToSignIn()
+          return
+        }
+
+        let err =
           !data.success && data.error?.message
             ? data.error.message
             : 'Failed to generate architecture-aware answer.'
+
+        if (
+          !data.success &&
+          data.error?.retryAfterSeconds &&
+          !err.includes(`Retry in ${data.error.retryAfterSeconds}s`)
+        ) {
+          err = `${err} (Retry in ${data.error.retryAfterSeconds}s)`
+        }
+
         setErrorMessage(err)
         setQaRequest(createErrorRequest(err, startedAt))
       }
