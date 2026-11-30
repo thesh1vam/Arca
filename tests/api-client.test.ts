@@ -218,6 +218,10 @@ test('api-client: getStatusFallback returns correct codes and user-safe defaults
     code: 'INVALID_INPUT',
     message: 'Invalid request. Please check your input and try again.',
   })
+  assert.deepEqual(getStatusFallback(401), {
+    code: 'UNAUTHORIZED',
+    message: 'Authentication required. Please sign in with Google.',
+  })
   assert.deepEqual(getStatusFallback(404), {
     code: 'RESOURCE_NOT_FOUND',
     message: 'The requested resource was not found.',
@@ -347,3 +351,114 @@ test('error-boundary: GlobalError conforms to Next.js root layout replacement re
     'app/global-error.tsx must not leak error.stack'
   )
 })
+
+test('api-client: handles HTTP 401 UNAUTHORIZED on canonical, empty, and non-JSON HTML responses', async () => {
+  // Case A: Canonical JSON 401 response
+  const canonical401 = new Response(
+    JSON.stringify({
+      success: false,
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required. Please sign in with Google.',
+        statusCode: 401,
+      },
+    }),
+    {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    }
+  )
+  const resultA = await parseApiResponse(canonical401)
+  assert.equal(resultA.success, false)
+  if (!resultA.success) {
+    assert.equal(resultA.error.code, 'UNAUTHORIZED')
+    assert.equal(resultA.error.statusCode, 401)
+    assert.equal(resultA.error.message, 'Authentication required. Please sign in with Google.')
+  }
+
+  // Case B: Empty body 401 response
+  const empty401 = new Response('', {
+    status: 401,
+    headers: { 'Content-Type': 'text/plain' },
+  })
+  const resultB = await parseApiResponse(empty401)
+  assert.equal(resultB.success, false)
+  if (!resultB.success) {
+    assert.equal(resultB.error.code, 'UNAUTHORIZED')
+    assert.equal(resultB.error.statusCode, 401)
+    assert.equal(resultB.error.message, 'Authentication required. Please sign in with Google.')
+  }
+
+  // Case C: Non-JSON HTML 401 response
+  const html401 = new Response('<html><body><h1>401 Unauthorized</h1></body></html>', {
+    status: 401,
+    headers: { 'Content-Type': 'text/html' },
+  })
+  const resultC = await parseApiResponse(html401)
+  assert.equal(resultC.success, false)
+  if (!resultC.success) {
+    assert.equal(resultC.error.code, 'UNAUTHORIZED')
+    assert.equal(resultC.error.statusCode, 401)
+    assert.equal(resultC.error.message, 'Authentication required. Please sign in with Google.')
+  }
+})
+
+test('api-client: preserves retryAfterSeconds from Retry-After header and body across 429 responses', async () => {
+  // Case A: Retry-After HTTP header on canonical error
+  const header429 = new Response(
+    JSON.stringify({
+      success: false,
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Rate limit exceeded.',
+        statusCode: 429,
+      },
+    }),
+    {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json',
+        'Retry-After': '45',
+      },
+    }
+  )
+  const resultA = await parseApiResponse(header429)
+  assert.equal(resultA.success, false)
+  if (!resultA.success) {
+    assert.equal(resultA.error.code, 'RATE_LIMITED')
+    assert.equal(resultA.error.retryAfterSeconds, 45)
+  }
+
+  // Case B: Non-JSON 429 with Retry-After header
+  const plain429 = new Response('Too Many Requests', {
+    status: 429,
+    headers: {
+      'Content-Type': 'text/plain',
+      'Retry-After': '60',
+    },
+  })
+  const resultB = await parseApiResponse(plain429)
+  assert.equal(resultB.success, false)
+  if (!resultB.success) {
+    assert.equal(resultB.error.code, 'RATE_LIMITED')
+    assert.equal(resultB.error.statusCode, 429)
+    assert.equal(resultB.error.retryAfterSeconds, 60)
+  }
+
+  // Case C: Arbitrary JSON 429 with Retry-After header
+  const uncanonical429 = new Response(JSON.stringify({ status: 'rate-limited' }), {
+    status: 429,
+    headers: {
+      'Content-Type': 'application/json',
+      'Retry-After': '15',
+    },
+  })
+  const resultC = await parseApiResponse(uncanonical429)
+  assert.equal(resultC.success, false)
+  if (!resultC.success) {
+    assert.equal(resultC.error.code, 'RATE_LIMITED')
+    assert.equal(resultC.error.statusCode, 429)
+    assert.equal(resultC.error.retryAfterSeconds, 15)
+  }
+})
+
