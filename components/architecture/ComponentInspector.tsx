@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { parseApiResponse, isAbortError, getSafeErrorMessage } from '@/utils/api-client'
+import { useUiState } from '@/state'
 import type {
   ComponentExplanationFocus,
   ExplainComponentResponse,
@@ -86,6 +87,7 @@ export function ComponentInspector({
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [isMobileMinimized, setIsMobileMinimized] = useState(false)
   const abortControllerRef = useRef<AbortController | null>(null)
+  const { goToSignIn } = useUiState()
 
   const [prevComponentId, setPrevComponentId] = useState(component.id)
   if (prevComponentId !== component.id) {
@@ -132,6 +134,7 @@ export function ComponentInspector({
       const res = await fetch('/api/component/explain', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         signal: controller.signal,
         body: JSON.stringify({
           componentId: targetComponentId,
@@ -157,7 +160,30 @@ export function ComponentInspector({
           setExplanationData(data.data)
         }
       } else {
-        const error = !data.success && data.error?.message ? data.error.message : 'Failed to retrieve component explanation.'
+        if (
+          !data.success &&
+          (data.error?.statusCode === 401 || data.error?.code === 'UNAUTHORIZED')
+        ) {
+          setErrorMessage(
+            data.error.message || 'Authentication required. Please sign in with Google.'
+          )
+          goToSignIn()
+          return
+        }
+
+        let error =
+          !data.success && data.error?.message
+            ? data.error.message
+            : 'Failed to retrieve component explanation.'
+
+        if (
+          !data.success &&
+          data.error?.retryAfterSeconds &&
+          !error.includes(`Retry in ${data.error.retryAfterSeconds}s`)
+        ) {
+          error = `${error} (Retry in ${data.error.retryAfterSeconds}s)`
+        }
+
         setErrorMessage(error)
       }
     } catch (err) {
