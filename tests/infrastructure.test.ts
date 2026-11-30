@@ -13,6 +13,9 @@ import assert from 'node:assert/strict'
 import {
   createInfrastructureProviders,
   GenerationProviderError,
+  getProcessEnvFallback,
+  inspectBindings,
+  isValidVectorizeIndex,
   resolveCloudflareEnv,
 } from '../generation/index.ts'
 import type { CloudflareEnv } from '../generation/index.ts'
@@ -254,6 +257,55 @@ test('resolveCloudflareEnv extracts real D1 database_id from wrangler.jsonc when
     delete process.env.CLOUDFLARE_D1_DATABASE_ID
     const env = await resolveCloudflareEnv()
     assert.equal(env.CLOUDFLARE_D1_DATABASE_ID, 'c83b8552-6a67-4e4d-aa1b-46bef29b13dc')
+  } finally {
+    process.env = origEnv
+  }
+})
+
+test('resolveCloudflareEnv normalizes env.VECTORIZE to env.VECTOR_INDEX', async () => {
+  const mockVectorize = {
+    query: async () => ({ count: 0, matches: [] }),
+  }
+  const env = await resolveCloudflareEnv({ VECTORIZE: mockVectorize })
+  assert.equal(env.VECTORIZE, mockVectorize)
+  assert.equal(env.VECTOR_INDEX, mockVectorize)
+})
+
+test('resolveCloudflareEnv normalizes env.VECTOR_INDEX to env.VECTORIZE', async () => {
+  const mockVectorIndex = {
+    query: async () => ({ count: 0, matches: [] }),
+  }
+  const env = await resolveCloudflareEnv({ VECTOR_INDEX: mockVectorIndex })
+  assert.equal(env.VECTOR_INDEX, mockVectorIndex)
+  assert.equal(env.VECTORIZE, mockVectorIndex)
+})
+
+test('inspectBindings reports hasVectorize when only VECTOR_INDEX is present', () => {
+  const mockVectorIndex = {
+    query: async () => ({ count: 0, matches: [] }),
+  }
+  assert.ok(isValidVectorizeIndex(mockVectorIndex))
+  const diagnostics = inspectBindings({ VECTOR_INDEX: mockVectorIndex })
+  assert.equal(diagnostics.hasVectorize, true)
+})
+
+test('getProcessEnvFallback captures CRON_SECRET, BETTER_AUTH, and Vectorize candidates', () => {
+  const origEnv = { ...process.env }
+  try {
+    process.env.CRON_SECRET = 'cron-secret-123'
+    process.env.BETTER_AUTH_SECRET = 'auth-secret-123'
+    process.env.BETTER_AUTH_URL = 'http://edge.arca.internal'
+    process.env.GOOGLE_CLIENT_ID = 'google-client-id-123'
+    process.env.GOOGLE_CLIENT_SECRET = 'google-client-secret-123'
+    process.env.CLOUDFLARE_D1_DATABASE_ID = 'd1-id-123'
+
+    const fallback = getProcessEnvFallback()
+    assert.equal(fallback.CRON_SECRET, 'cron-secret-123')
+    assert.equal(fallback.BETTER_AUTH_SECRET, 'auth-secret-123')
+    assert.equal(fallback.BETTER_AUTH_URL, 'http://edge.arca.internal')
+    assert.equal(fallback.GOOGLE_CLIENT_ID, 'google-client-id-123')
+    assert.equal(fallback.GOOGLE_CLIENT_SECRET, 'google-client-secret-123')
+    assert.equal(fallback.CLOUDFLARE_D1_DATABASE_ID, 'd1-id-123')
   } finally {
     process.env = origEnv
   }
