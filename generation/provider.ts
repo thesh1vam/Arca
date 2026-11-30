@@ -194,17 +194,28 @@ export function extractResponseText(res: unknown): string {
   }
 
   // 1. Direct or nested 'response' property
-  if ('response' in res && typeof (res as { response: unknown }).response === 'string') {
-    return (res as { response: string }).response
+  if ('response' in res) {
+    const val = (res as { response: unknown }).response
+    if (typeof val === 'string') {
+      return val
+    }
+    if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+      return JSON.stringify(val)
+    }
   }
   if (
     'result' in res &&
     res.result &&
     typeof res.result === 'object' &&
-    'response' in res.result &&
-    typeof (res.result as { response: unknown }).response === 'string'
+    'response' in res.result
   ) {
-    return (res.result as { response: string }).response
+    const val = (res.result as { response: unknown }).response
+    if (typeof val === 'string') {
+      return val
+    }
+    if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+      return JSON.stringify(val)
+    }
   }
 
   // 2. Chat completion 'choices' format (e.g. GLM-4.7-Flash, Qwen, DeepSeek)
@@ -227,6 +238,13 @@ export function extractResponseText(res: unknown): string {
     }
     if (typeof firstChoice?.message?.content === 'string') {
       return firstChoice.message.content
+    }
+    if (
+      typeof firstChoice?.message?.content === 'object' &&
+      firstChoice.message.content !== null &&
+      !Array.isArray(firstChoice.message.content)
+    ) {
+      return JSON.stringify(firstChoice.message.content)
     }
     if (typeof firstChoice?.text === 'string') {
       return firstChoice.text
