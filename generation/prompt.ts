@@ -237,3 +237,30 @@ Regenerate the COMPLETE, corrected architecture JSON now:`
     userPrompt: `${basePrompt.userPrompt}${correctiveSection}`,
   }
 }
+
+/**
+ * Builds a bounded corrective prompt for regeneration when an initial model output
+ * violated schema constraints, failed JSON parsing, or exhibited citation grounding drift.
+ */
+export function buildGenerationCorrectionPrompt(
+  basePrompt: GenerationPrompt,
+  errorReason: string
+): GenerationPrompt {
+  const correctiveSection = `
+
+=== CRITICAL REGENERATION DIRECTIVE: FIX PREVIOUS ERRORS ===
+Your previous generation attempt was REJECTED due to the following failure:
+${errorReason}
+
+MANDATORY INSTRUCTIONS FOR REGENERATION:
+1. OUTPUT FORMAT: Output ONLY valid, raw JSON matching the required architecture schema. Do NOT include markdown code fences (\`\`\`json), trailing text, or conversational commentary.
+2. CITATION GROUNDING: Reference ONLY valid citation/chunk IDs that exist in the RETRIEVED KNOWLEDGE BASE EVIDENCE. Do NOT invent new IDs or external references. If no evidence was retrieved or applicable, leave citationIds empty.
+3. SCHEMA & INTEGRITY: Ensure all required fields, unique component IDs, and distinct connection endpoints ("sourceComponentId" !== "targetComponentId") are strictly satisfied.
+
+Regenerate the COMPLETE, corrected architecture JSON now:`
+
+  return {
+    systemPrompt: basePrompt.systemPrompt,
+    userPrompt: `${basePrompt.userPrompt}${correctiveSection}`,
+  }
+}
