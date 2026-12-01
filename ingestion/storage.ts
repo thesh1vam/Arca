@@ -193,33 +193,102 @@ export function parseChunkIdFromVectorId(vectorId: string): string {
   return vectorId
 }
 
-/**
- * Live Cloudflare Storage Provider (D1 REST API + Vectorize REST API).
- */
-export interface CloudflareStorageProviderOptions {
-  readonly accountId: string
-  readonly apiToken: string
-  readonly d1DatabaseId: string
-  readonly vectorizeIndexName: string
-  readonly mutationPollIntervalMs?: number
-  readonly mutationMaxWaitMs?: number
-  readonly leaseManager?: IngestionLeaseManager
+export interface StorageD1DatabaseBinding {
+  prepare(query: string): StorageD1PreparedStatementBinding
 }
 
+export interface StorageD1PreparedStatementBinding {
+  bind(...values: readonly unknown[]): StorageD1PreparedStatementBinding
+  all<T = Record<string, unknown>>(): Promise<{
+    readonly results?: readonly T[]
+    readonly success?: boolean
+    readonly error?: string
+  }>
+}
+
+export interface StorageVectorizeBinding {
+  query?(
+    vector: readonly number[],
+    options?: Record<string, unknown>
+  ): Promise<unknown>
+  describe?(): Promise<{
+    readonly vectorCount?: number
+    readonly vectorsCount?: number
+    readonly dimensions?: number
+    readonly processedUpToMutation?: string | number | null
+    readonly processedUpToDatetime?: string | number | null
+  }>
+  upsert?(
+    vectors: {
+      id: string
+      values: number[]
+      metadata?: Record<string, string | number | boolean>
+    }[]
+  ): Promise<{
+    readonly mutationId?: string
+    readonly ids?: readonly string[]
+    readonly count?: number
+  }>
+  getByIds?(
+    ids: string[]
+  ): Promise<
+    readonly {
+      readonly id: string
+      readonly values?: readonly number[] | Float32Array | Float64Array
+      readonly metadata?: Record<string, unknown>
+    }[]
+  >
+  deleteByIds?(
+    ids: string[]
+  ): Promise<{
+    readonly mutationId?: string
+    readonly ids?: readonly string[]
+    readonly count?: number
+  }>
+}
+
+/**
+ * Live Cloudflare Storage Provider (Native Edge Bindings or D1/Vectorize REST API).
+ */
+export type CloudflareStorageProviderOptions =
+  | {
+      readonly binding: StorageD1DatabaseBinding
+      readonly vectorizeBinding: StorageVectorizeBinding
+      readonly mutationPollIntervalMs?: number
+      readonly mutationMaxWaitMs?: number
+      readonly leaseManager?: IngestionLeaseManager
+    }
+  | {
+      readonly accountId: string
+      readonly apiToken: string
+      readonly d1DatabaseId: string
+      readonly vectorizeIndexName: string
+      readonly mutationPollIntervalMs?: number
+      readonly mutationMaxWaitMs?: number
+      readonly leaseManager?: IngestionLeaseManager
+    }
+
 export class CloudflareStorageProvider implements KnowledgeStorageProvider {
-  private readonly accountId: string
-  private readonly apiToken: string
-  private readonly d1DatabaseId: string
-  private readonly vectorizeIndexName: string
+  private readonly dbBinding?: StorageD1DatabaseBinding
+  private readonly vectorizeBinding?: StorageVectorizeBinding
+  private readonly accountId?: string
+  private readonly apiToken?: string
+  private readonly d1DatabaseId?: string
+  private readonly vectorizeIndexName?: string
   private readonly mutationPollIntervalMs: number
   private readonly mutationMaxWaitMs: number
   private leaseManager?: IngestionLeaseManager
 
   constructor(options: CloudflareStorageProviderOptions) {
-    this.accountId = options.accountId
-    this.apiToken = options.apiToken
-    this.d1DatabaseId = options.d1DatabaseId
-    this.vectorizeIndexName = options.vectorizeIndexName
+    if ('binding' in options) {
+      this.dbBinding = options.binding
+      this.vectorizeBinding = options.vectorizeBinding
+    } else {
+      this.accountId = options.accountId
+      this.apiToken = options.apiToken
+      this.d1DatabaseId = options.d1DatabaseId
+      this.vectorizeIndexName = options.vectorizeIndexName
+    }
     this.mutationPollIntervalMs = options.mutationPollIntervalMs ?? 500
     this.mutationMaxWaitMs = options.mutationMaxWaitMs ?? 30_000
     this.leaseManager = options.leaseManager
@@ -1518,6 +1587,27 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     sql: string,
     params: readonly (string | number | null)[]
   ): Promise<readonly T[]> {
+    if (this.dbBinding) {
+      let result: {
+        readonly results?: readonly T[]
+        readonly success?: boolean
+        readonly error?: string
+      }
+      try {
+        const stmt = this.dbBinding.prepare(sql)
+        const bound = params.length > 0 ? stmt.bind(...params) : stmt.bind()
+        result = await bound.all<T>()
+      } catch (err) {
+        throw new Error(`D1 binding query failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+
+      if (!result || result.success === false || result.error) {
+        throw new Error(`D1 binding query returned error: ${result?.error ?? 'Unknown error'}`)
+      }
+
+      return Array.isArray(result.results) ? result.results : []
+    }
+
     const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/d1/database/${this.d1DatabaseId}/query`
 
     let response: Response
@@ -1576,6 +1666,38 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     readonly processedUpToMutation?: string
     readonly processedUpToDatetime?: string
   }> {
+    if (this.vectorizeBinding) {
+      if (typeof this.vectorizeBinding.describe !== 'function') {
+        throw new Error('Vectorize binding does not implement describe() for mutation verification.')
+      }
+      let info: Awaited<ReturnType<NonNullable<StorageVectorizeBinding['describe']>>>
+      try {
+        info = await this.vectorizeBinding.describe()
+      } catch (err) {
+        throw new Error(`Vectorize binding describe() failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      if (!info || typeof info !== 'object') {
+        throw new Error('Vectorize binding describe() returned invalid non-object response.')
+      }
+      return {
+        dimensions: typeof info.dimensions === 'number' ? info.dimensions : undefined,
+        vectorCount:
+          typeof info.vectorCount === 'number'
+            ? info.vectorCount
+            : typeof info.vectorsCount === 'number'
+            ? info.vectorsCount
+            : undefined,
+        processedUpToMutation:
+          info.processedUpToMutation !== undefined && info.processedUpToMutation !== null
+            ? String(info.processedUpToMutation)
+            : undefined,
+        processedUpToDatetime:
+          info.processedUpToDatetime !== undefined && info.processedUpToDatetime !== null
+            ? String(info.processedUpToDatetime)
+            : undefined,
+      }
+    }
+
     const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/info`
 
     let response: Response
@@ -1692,6 +1814,32 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
   private async upsertVectorizeRecords(
     records: readonly VectorizeRecord[]
   ): Promise<{ readonly mutationId?: string; readonly count?: number }> {
+    if (this.vectorizeBinding) {
+      if (typeof this.vectorizeBinding.upsert !== 'function') {
+        throw new Error('Vectorize binding does not implement upsert().')
+      }
+      const payload = records.map((r) => ({
+        id: r.id,
+        values: [...r.values],
+        metadata: r.metadata ? { ...r.metadata } : undefined,
+      }))
+      let res: Awaited<ReturnType<NonNullable<StorageVectorizeBinding['upsert']>>>
+      try {
+        res = await this.vectorizeBinding.upsert(payload)
+      } catch (err) {
+        throw new Error(
+          `Vectorize binding upsert failed: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+      if (!res?.mutationId || typeof res.mutationId !== 'string' || res.mutationId.trim().length === 0) {
+        throw new Error('Vectorize binding upsert did not return a valid mutationId')
+      }
+      return {
+        mutationId: res.mutationId,
+        count: typeof res.count === 'number' ? res.count : records.length,
+      }
+    }
+
     const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/upsert`
     const ndjsonBody = records.map((r) => JSON.stringify(r)).join('\n') + '\n'
 
@@ -1754,6 +1902,38 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     }
   }
 
+  private parseRawVectorizeRecord(raw: unknown): VectorizeRecord {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error('Vectorize get_by_ids returned invalid record: expected object')
+    }
+    const rec = raw as {
+      readonly id?: unknown
+      readonly values?: unknown
+      readonly metadata?: unknown
+    }
+    if (typeof rec.id !== 'string' || !rec.id) {
+      throw new Error('Vectorize get_by_ids returned record missing valid id string')
+    }
+    const numericValues = Array.isArray(rec.values)
+      ? rec.values
+      : ArrayBuffer.isView(rec.values)
+      ? Array.from(rec.values as Float32Array | Float64Array)
+      : null
+    if (!numericValues || numericValues.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+      throw new Error(`Vectorize get_by_ids returned record '${rec.id}' with invalid or non-numeric values`)
+    }
+    const metadata =
+      rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)
+        ? (rec.metadata as Record<string, unknown>)
+        : undefined
+
+    return {
+      id: rec.id,
+      values: numericValues,
+      metadata: metadata as VectorizeRecord['metadata'],
+    }
+  }
+
   private async getVectorizeRecordsByIds(
     ids: readonly string[]
   ): Promise<readonly VectorizeRecord[]> {
@@ -1763,6 +1943,28 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     // Fetch in empirical batches of 100 to respect URL and request payload bounds
     for (let i = 0; i < ids.length; i += 100) {
       const slice = ids.slice(i, i + 100)
+
+      if (this.vectorizeBinding) {
+        if (typeof this.vectorizeBinding.getByIds !== 'function') {
+          throw new Error('Vectorize binding does not implement getByIds().')
+        }
+        let rawRecords: Awaited<ReturnType<NonNullable<StorageVectorizeBinding['getByIds']>>>
+        try {
+          rawRecords = await this.vectorizeBinding.getByIds([...slice])
+        } catch (err) {
+          throw new Error(
+            `Vectorize binding getByIds failed: ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+        if (!Array.isArray(rawRecords)) {
+          throw new Error('Vectorize binding getByIds returned invalid non-array result')
+        }
+        for (const raw of rawRecords) {
+          results.push(this.parseRawVectorizeRecord(raw))
+        }
+        continue
+      }
+
       const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/get_by_ids`
 
       let response: Response
@@ -1815,30 +2017,7 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
       }
 
       for (const raw of data.result) {
-        if (!raw || typeof raw !== 'object') {
-          throw new Error('Vectorize get_by_ids returned invalid record: expected object')
-        }
-        const rec = raw as {
-          readonly id?: unknown
-          readonly values?: unknown
-          readonly metadata?: unknown
-        }
-        if (typeof rec.id !== 'string' || !rec.id) {
-          throw new Error('Vectorize get_by_ids returned record missing valid id string')
-        }
-        if (!Array.isArray(rec.values) || rec.values.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
-          throw new Error(`Vectorize get_by_ids returned record '${rec.id}' with invalid or non-numeric values`)
-        }
-        const metadata =
-          rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)
-            ? (rec.metadata as Record<string, unknown>)
-            : undefined
-
-        results.push({
-          id: rec.id,
-          values: rec.values as readonly number[],
-          metadata: metadata as VectorizeRecord['metadata'],
-        })
+        results.push(this.parseRawVectorizeRecord(raw))
       }
     }
 
@@ -1854,6 +2033,26 @@ export class CloudflareStorageProvider implements KnowledgeStorageProvider {
     // Chunk in empirical batches of 100 to respect Vectorize API request bounds
     for (let i = 0; i < ids.length; i += 100) {
       const slice = ids.slice(i, i + 100)
+
+      if (this.vectorizeBinding) {
+        if (typeof this.vectorizeBinding.deleteByIds !== 'function') {
+          throw new Error('Vectorize binding does not implement deleteByIds().')
+        }
+        let res: Awaited<ReturnType<NonNullable<StorageVectorizeBinding['deleteByIds']>>>
+        try {
+          res = await this.vectorizeBinding.deleteByIds([...slice])
+        } catch (err) {
+          throw new Error(
+            `Vectorize binding deleteByIds failed: ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+        if (!res?.mutationId || typeof res.mutationId !== 'string' || res.mutationId.trim().length === 0) {
+          throw new Error('Vectorize binding deleteByIds did not return a valid mutationId')
+        }
+        mutationIds.push(res.mutationId)
+        continue
+      }
+
       const url = `https://api.cloudflare.com/client/v4/accounts/${this.accountId}/vectorize/v2/indexes/${this.vectorizeIndexName}/delete_by_ids`
 
       let response: Response
