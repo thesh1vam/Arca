@@ -270,6 +270,147 @@ export function inspectBindings(env?: CloudflareEnv): BindingDiagnostics {
  */
 export const PLACEHOLDER_D1_DATABASE_ID = '00000000-0000-0000-0000-000000000000'
 
+export interface ProductionReadinessReport {
+  readonly ready: boolean
+  readonly errors: string[]
+  readonly warnings: string[]
+}
+
+const KNOWN_DEV_OR_PLACEHOLDER_SECRETS = new Set<string>([
+  'arca-production-authentication-secret-key-32-chars!',
+  'dev-secret',
+  'test-secret',
+  'changeme',
+  'placeholder',
+  'replace-me',
+  'replace_me',
+  'your-secret-here',
+  'your_secret_here',
+  '<secret>',
+  PLACEHOLDER_D1_DATABASE_ID,
+])
+
+function isPlaceholderOrDevValue(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  const lower = trimmed.toLowerCase()
+  if (KNOWN_DEV_OR_PLACEHOLDER_SECRETS.has(lower)) return true
+  if (/^(dev|test|placeholder|changeme|replace[-_]me)[-_]?(secret|token|id|key)?$/i.test(trimmed)) {
+    return true
+  }
+  if (/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(trimmed)) {
+    return true
+  }
+  return false
+}
+
+function isValidRateLimiterBinding(rl: unknown): boolean {
+  if (!rl || typeof rl !== 'object') return false
+  const candidate = rl as Record<string, unknown>
+  return typeof candidate.limit === 'function'
+}
+
+/**
+ * Validates production deployment readiness for Cloudflare secrets, auth origin,
+ * and Worker bindings (or REST fallback credentials).
+ * Never echoes secret or credential values in errors or warnings.
+ */
+export function validateProductionReadiness(env?: CloudflareEnv): ProductionReadinessReport {
+  const e = env ?? {}
+  const errors: string[] = []
+  const warnings: string[] = []
+
+  // 1. Required secrets
+  const requiredSecrets = [
+    'CRON_SECRET',
+    'BETTER_AUTH_SECRET',
+    'GOOGLE_CLIENT_ID',
+    'GOOGLE_CLIENT_SECRET',
+  ] as const
+
+  for (const key of requiredSecrets) {
+    const raw = e[key]
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+      errors.push(`Missing required secret: ${key}`)
+      continue
+    }
+    if (isPlaceholderOrDevValue(raw)) {
+      errors.push(`Invalid development or placeholder value configured for secret: ${key}`)
+      continue
+    }
+    if (key === 'BETTER_AUTH_SECRET' && raw.trim().length < 32) {
+      warnings.push('BETTER_AUTH_SECRET is shorter than 32 characters; use a 32+ character secret in production.')
+    }
+  }
+
+  // 2. Recommended production origin
+  const authUrlRaw = e.BETTER_AUTH_URL
+  if (typeof authUrlRaw !== 'string' || authUrlRaw.trim().length === 0) {
+    warnings.push(
+      'Recommended variable BETTER_AUTH_URL is unset; OAuth baseURL will fall back to incoming request origin.'
+    )
+  } else {
+    try {
+      const parsed = new URL(authUrlRaw.trim())
+      if (parsed.protocol !== 'https:') {
+        warnings.push('BETTER_AUTH_URL should use https:// in production.')
+      }
+    } catch {
+      warnings.push(
+        'BETTER_AUTH_URL is malformed; expected a valid https:// origin URL such as https://arca.example.com.'
+      )
+    }
+  }
+
+  // 3. Native Worker bindings vs. REST fallback credentials
+  const hasDbBinding = isValidD1Database(e.DB)
+  const hasVectorizeBinding = isValidVectorizeIndex(e.VECTORIZE ?? e.VECTOR_INDEX)
+  const hasAiBinding = isValidWorkersAi(e.AI)
+  const hasRateLimiterBinding = isValidRateLimiterBinding(e.RATE_LIMITER)
+
+  const hasAccountId =
+    typeof e.CLOUDFLARE_ACCOUNT_ID === 'string' && !isPlaceholderOrDevValue(e.CLOUDFLARE_ACCOUNT_ID)
+  const hasApiToken =
+    typeof e.CLOUDFLARE_API_TOKEN === 'string' && !isPlaceholderOrDevValue(e.CLOUDFLARE_API_TOKEN)
+  const hasD1Id =
+    typeof e.CLOUDFLARE_D1_DATABASE_ID === 'string' && !isPlaceholderOrDevValue(e.CLOUDFLARE_D1_DATABASE_ID)
+  const hasRestAuth = hasAccountId && hasApiToken
+
+  if (!hasDbBinding && !(hasRestAuth && hasD1Id)) {
+    errors.push(
+      'Missing D1 configuration: provide native DB binding or valid CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID.'
+    )
+  } else if (!hasDbBinding) {
+    warnings.push(
+      'Native DB binding is absent (REST fallback active); Better Auth requires native DB binding in Cloudflare Workers production.'
+    )
+  }
+
+  if (!hasVectorizeBinding && !hasRestAuth) {
+    errors.push(
+      'Missing Vectorize configuration: provide native VECTORIZE (or VECTOR_INDEX) binding or valid CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.'
+    )
+  }
+
+  if (!hasAiBinding && !hasRestAuth) {
+    errors.push(
+      'Missing Workers AI configuration: provide native AI binding or valid CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.'
+    )
+  }
+
+  if (!hasRateLimiterBinding) {
+    warnings.push(
+      'RATE_LIMITER binding is unconfigured; rate limiting will fall back to per-isolate in-memory counters.'
+    )
+  }
+
+  return {
+    ready: errors.length === 0,
+    errors,
+    warnings,
+  }
+}
+
 /**
  * Instantiates the 4 core infrastructure providers required for semantic retrieval
  * and LLM generation from the resolved CloudflareEnv.
