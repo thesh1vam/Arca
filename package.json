@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "check:env": "node --experimental-strip-types scripts/check-env.ts",
+    "smoke:prod": "node --experimental-strip-types scripts/smoke-test.ts",
     "ingest": "node --experimental-strip-types ingestion/cli.ts",
     "eval:baseline": "node --experimental-strip-types evaluation/cli.ts",
     "eval:live": "node --experimental-strip-types evaluation/live-cli.ts",
