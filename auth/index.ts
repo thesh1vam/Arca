@@ -52,28 +52,56 @@ export interface CreateAuthOptions {
   readonly disableSchemaValidation?: boolean
 }
 
+const DEV_FALLBACK_SECRET = 'arca-production-authentication-secret-key-32-chars!'
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+/**
+ * Extracts a valid URL origin from an incoming Request, returning undefined if absent or opaque.
+ */
+export function extractRequestOrigin(request: Request): string | undefined {
+  try {
+    const origin = new URL(request.url).origin
+    return origin && origin !== 'null' ? origin : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Creates and configures a Better Auth instance with Cloudflare D1 or memory fallback.
  */
 export function createAuth(options?: CreateAuthOptions) {
   const baseURL =
-    options?.baseURL ||
-    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_URL : undefined) ||
+    nonEmptyString(options?.baseURL) ||
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.BETTER_AUTH_URL : undefined) ||
     'http://localhost:3000'
 
-  const secret =
-    options?.secret ||
-    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_SECRET : undefined) ||
-    'arca-production-authentication-secret-key-32-chars!'
+  const configuredSecret =
+    nonEmptyString(options?.secret) ||
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.BETTER_AUTH_SECRET : undefined)
+
+  const isProduction = typeof process !== 'undefined' && process.env?.NODE_ENV === 'production'
+  if (isProduction && (!configuredSecret || configuredSecret === DEV_FALLBACK_SECRET)) {
+    throw new AuthInfrastructureError(
+      'BETTER_AUTH_SECRET is required in production and cannot use the development fallback secret.'
+    )
+  }
+
+  const secret = configuredSecret || DEV_FALLBACK_SECRET
 
   const googleClientId =
-    options?.googleClientId ||
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : undefined) ||
+    nonEmptyString(options?.googleClientId) ||
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : undefined) ||
     ''
 
   const googleClientSecret =
-    options?.googleClientSecret ||
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : undefined) ||
+    nonEmptyString(options?.googleClientSecret) ||
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : undefined) ||
     ''
 
   const database = options?.db ?? memoryAdapter({})
@@ -138,7 +166,7 @@ export function createAuth(options?: CreateAuthOptions) {
 
 export type AuthInstance = ReturnType<typeof createAuth>
 
-let cachedAuth: AuthInstance | null = null
+let cachedAuth: { instance: AuthInstance; baseURL: string; secret: string } | null = null
 
 export function resetAuthInstance(): void {
   cachedAuth = null
@@ -153,48 +181,13 @@ export async function getAuth(envOverride?: CloudflareEnv, requestOrigin?: strin
 
   const d1Binding = env.DB
 
-  if (cachedAuth && !envOverride && d1Binding) {
-    return cachedAuth
-  }
-
-  const betterAuthSecret =
-    env.BETTER_AUTH_SECRET ??
-    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_SECRET : undefined)
-
-  const betterAuthUrl =
-    env.BETTER_AUTH_URL ??
-    (typeof process !== 'undefined' ? process.env?.BETTER_AUTH_URL : undefined)
-
-  const googleClientId =
-    env.GOOGLE_CLIENT_ID ??
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : undefined) ??
-    ''
-
-  const googleClientSecret =
-    env.GOOGLE_CLIENT_SECRET ??
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : undefined) ??
-    ''
-
-  const vercelUrl =
-    typeof process !== 'undefined' && process.env?.VERCEL_URL
-      ? `https://${process.env.VERCEL_URL}`
-      : undefined
-
-  const baseURL =
-    betterAuthUrl ??
-    requestOrigin ??
-    vercelUrl ??
-    'http://localhost:3000'
-
-  const secret =
-    betterAuthSecret ||
-    'arca-production-authentication-secret-key-32-chars!'
-
-  // In Node.js environments (next dev, tests), if Google OAuth credentials or Better Auth secret
-  // are missing, load them dynamically from .env.local via Next.js env loader
+  // In local Node.js development (next dev) without test harness or overrides, load .env.local if needed
   if (
+    !envOverride &&
+    !isTestEnvironment() &&
     typeof process !== 'undefined' &&
-    (!betterAuthSecret || !googleClientId)
+    process.env?.NODE_ENV !== 'production' &&
+    (!nonEmptyString(env.BETTER_AUTH_SECRET) || !nonEmptyString(env.GOOGLE_CLIENT_ID))
   ) {
     try {
       const { loadEnvConfig } = await import('@next/env')
@@ -204,8 +197,63 @@ export async function getAuth(envOverride?: CloudflareEnv, requestOrigin?: strin
     }
   }
 
+  const betterAuthSecret =
+    nonEmptyString(env.BETTER_AUTH_SECRET) ??
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.BETTER_AUTH_SECRET : undefined)
+
+  const betterAuthUrl =
+    nonEmptyString(env.BETTER_AUTH_URL) ??
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.BETTER_AUTH_URL : undefined)
+
+  const cleanOrigin = nonEmptyString(requestOrigin)
+
+  const googleClientId =
+    nonEmptyString(env.GOOGLE_CLIENT_ID) ??
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : undefined) ??
+    ''
+
+  const googleClientSecret =
+    nonEmptyString(env.GOOGLE_CLIENT_SECRET) ??
+    nonEmptyString(typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : undefined) ??
+    ''
+
+  const vercelUrl =
+    typeof process !== 'undefined' && nonEmptyString(process.env?.VERCEL_URL)
+      ? `https://${process.env.VERCEL_URL!.trim()}`
+      : undefined
+
+  const baseURL =
+    betterAuthUrl ??
+    cleanOrigin ??
+    vercelUrl ??
+    'http://localhost:3000'
+
+  const isProduction = typeof process !== 'undefined' && process.env?.NODE_ENV === 'production'
+  const isLocalDev = typeof process !== 'undefined' && process.env?.NODE_ENV === 'development' && !d1Binding
+  const hasValidSecret = Boolean(betterAuthSecret && betterAuthSecret !== DEV_FALLBACK_SECRET)
+  const requiresConfiguredSecret =
+    isProduction || Boolean(d1Binding) || (!isTestEnvironment() && !isLocalDev)
+
+  if (requiresConfiguredSecret && !hasValidSecret) {
+    throw new AuthInfrastructureError(
+      'BETTER_AUTH_SECRET must be configured with a non-development secret outside local test/dev environments.'
+    )
+  }
+
   if (!d1Binding && !isTestEnvironment()) {
     throw new AuthInfrastructureError('Cloudflare D1 binding (env.DB) is required for authentication in production.')
+  }
+
+  const secret = betterAuthSecret || DEV_FALLBACK_SECRET
+
+  if (
+    cachedAuth &&
+    !envOverride &&
+    d1Binding &&
+    cachedAuth.baseURL === baseURL &&
+    cachedAuth.secret === secret
+  ) {
+    return cachedAuth.instance
   }
 
   const instance = createAuth({
@@ -218,7 +266,7 @@ export async function getAuth(envOverride?: CloudflareEnv, requestOrigin?: strin
   })
 
   if (!envOverride && d1Binding) {
-    cachedAuth = instance
+    cachedAuth = { instance, baseURL, secret }
   }
 
   return instance
@@ -289,7 +337,8 @@ export async function getAuthSession(
   request: Request,
   envOverride?: CloudflareEnv
 ): Promise<AuthContext | null> {
-  const auth = await getAuth(envOverride)
+  const requestOrigin = extractRequestOrigin(request)
+  const auth = await getAuth(envOverride, requestOrigin)
   let sessionResult: any
   try {
     sessionResult = await auth.api.getSession({
