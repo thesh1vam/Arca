@@ -194,18 +194,37 @@ export async function runProductionSmokeSuite(
     })
   }
 
-  // 3a. Cron Diagnostic (GET /api/cron/cleanup)
-  await runCheck('GET /api/cron/cleanup', async () => {
+  // 3a. Cron Diagnostic Fail-Closed Auth (GET /api/cron/cleanup without valid secret)
+  await runCheck('GET /api/cron/cleanup (unauthenticated)', async () => {
     const res = await fetchFn(`${baseUrl}/api/cron/cleanup`)
-    if (res.status !== 200) {
-      throw new Error(`Expected HTTP 200, got ${res.status}`)
+    if (res.status !== 401) {
+      throw new Error(`Expected HTTP 401, got ${res.status}`)
     }
-    const body = (await safeReadJson(res)) as { status?: string; configured?: boolean } | null
-    if (!body || body.configured !== true) {
-      throw new Error(`Expected configured: true, got ${String(body?.configured)}`)
-    }
-    return `HTTP 200, configured=${body.configured}`
+    return 'HTTP 401 fail-closed'
   })
+
+  // 3b. Cron Diagnostic Authorized (GET /api/cron/cleanup with CRON_SECRET)
+  if (cronSecret) {
+    await runCheck('GET /api/cron/cleanup (authorized)', async () => {
+      const res = await fetchFn(`${baseUrl}/api/cron/cleanup`, {
+        headers: { Authorization: `Bearer ${cronSecret}` },
+      })
+      if (res.status !== 200) {
+        throw new Error(`Expected HTTP 200, got ${res.status}`)
+      }
+      const body = (await safeReadJson(res)) as { status?: string; configured?: boolean } | null
+      if (!body || body.configured !== true) {
+        throw new Error(`Expected configured: true, got ${String(body?.configured)}`)
+      }
+      return `HTTP 200, configured=${body.configured}`
+    })
+  } else {
+    checks.push({
+      name: 'GET /api/cron/cleanup (authorized)',
+      passed: true,
+      detail: 'Skipped (CRON_SECRET not provided in env or .env.local)',
+    })
+  }
 
   // 3b. Cron Fail-Closed Auth (POST /api/cron/cleanup without valid secret)
   await runCheck('POST /api/cron/cleanup (unauthenticated)', async () => {
