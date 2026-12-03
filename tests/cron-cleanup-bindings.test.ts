@@ -167,8 +167,12 @@ test('GET /api/cron/cleanup reports configured: true when native DB + VECTORIZE 
     deleteByIds: async () => ({ mutationId: 'm0' }),
   } satisfies StorageVectorizeBinding
 
-  const req = new Request('http://localhost/api/cron/cleanup', { method: 'GET' })
+  const req = new Request('http://localhost/api/cron/cleanup', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer test-cron-secret' },
+  })
   const res = await handleCleanupGet(req, {
+    CRON_SECRET: 'test-cron-secret',
     DB: createD1BindingAdapter(db),
     VECTORIZE: mockVectorize,
   })
@@ -190,8 +194,12 @@ test('GET /api/cron/cleanup reports configured: true when native DB + VECTOR_IND
     query: async () => ({ count: 0, matches: [] }),
   } satisfies StorageVectorizeBinding
 
-  const req = new Request('http://localhost/api/cron/cleanup', { method: 'GET' })
+  const req = new Request('http://localhost/api/cron/cleanup', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer test-cron-secret' },
+  })
   const res = await handleCleanupGet(req, {
+    CRON_SECRET: 'test-cron-secret',
     DB: createD1BindingAdapter(db),
     VECTOR_INDEX: mockVectorIndex,
   })
@@ -204,9 +212,13 @@ test('GET /api/cron/cleanup reports configured: true when native DB + VECTOR_IND
 
 test('GET /api/cron/cleanup reports degraded when only partial native bindings exist without REST credentials', async () => {
   const db = createCleanupTestDb()
-  const req = new Request('http://localhost/api/cron/cleanup', { method: 'GET' })
+  const req = new Request('http://localhost/api/cron/cleanup', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer test-cron-secret' },
+  })
 
   const resDbOnly = await handleCleanupGet(req, {
+    CRON_SECRET: 'test-cron-secret',
     DB: createD1BindingAdapter(db),
   })
   assert.equal(resDbOnly.status, 200)
