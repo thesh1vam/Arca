@@ -86,6 +86,10 @@ function createCompliantMockFetch(
     }
 
     if (url.pathname === '/api/cron/cleanup' && method === 'GET') {
+      const authHeader = new Headers(init?.headers).get('authorization')
+      if (authHeader !== `Bearer ${cronSecret}`) {
+        return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      }
       return Response.json({
         status: 'ok',
         service: 'arca-cleanup-cron',
@@ -142,7 +146,7 @@ test('runProductionSmokeSuite passes all checks with compliant mock responses an
 
   assert.equal(result.passed, true)
   assert.equal(result.baseUrl, baseUrl)
-  assert.equal(result.checks.length, 9)
+  assert.equal(result.checks.length, 10)
   assert.ok(result.checks.every((c) => c.passed))
 
   const serialized = JSON.stringify(result)
