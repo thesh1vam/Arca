@@ -3225,14 +3225,31 @@ test('Phase 4.2.6.7 Test 49: Migration failure atomicity: Strict copy fails visi
 })
 
 test('Phase 4.2.6.7 Test 50: Cleanup endpoint GET method is strictly read-only and diagnostic', async () => {
-  const req = new Request('http://localhost/api/cron/cleanup', { method: 'GET' })
-  const res = await handleCleanupGet(req)
+  const prevSecret = process.env.CRON_SECRET
+  process.env.CRON_SECRET = 'test-cron-secret-phase4267'
+  try {
+    const unauthReq = new Request('http://localhost/api/cron/cleanup', { method: 'GET' })
+    const unauthRes = await handleCleanupGet(unauthReq)
+    assert.equal(unauthRes.status, 401)
 
-  assert.equal(res.status, 200)
-  const body = (await res.json()) as any
-  assert.equal(body.service, 'arca-cleanup-cron')
-  assert.equal(body.diagnosticOnly, true, 'GET must be strictly diagnostic')
-  assert.ok(body.status === 'ok' || body.status === 'degraded')
+    const req = new Request('http://localhost/api/cron/cleanup', {
+      method: 'GET',
+      headers: { Authorization: 'Bearer test-cron-secret-phase4267' },
+    })
+    const res = await handleCleanupGet(req)
+
+    assert.equal(res.status, 200)
+    const body = (await res.json()) as any
+    assert.equal(body.service, 'arca-cleanup-cron')
+    assert.equal(body.diagnosticOnly, true, 'GET must be strictly diagnostic')
+    assert.ok(body.status === 'ok' || body.status === 'degraded')
+  } finally {
+    if (prevSecret === undefined) {
+      delete process.env.CRON_SECRET
+    } else {
+      process.env.CRON_SECRET = prevSecret
+    }
+  }
 })
 
 test('Phase 4.2.6.7 Test 51: Cleanup endpoint POST authentication: missing, invalid, and unconfigured credentials fail closed', async () => {

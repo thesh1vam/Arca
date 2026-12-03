@@ -31,6 +31,14 @@ import {
   type StorageVectorizeBinding,
 } from '../../../../ingestion/storage.ts'
 import { emitStructuredLog, resolveRequestId } from '../../logger.ts'
+import {
+  applyRateLimitHeaders,
+  createRateLimitErrorResponse,
+  RATE_LIMIT_CONFIGS,
+  resolveRateLimiter,
+  type RateLimitDecision,
+  type RateLimiter,
+} from '../../rate-limiter.ts'
 
 export interface CleanupCronDiagnosticResponse {
   readonly status: 'ok' | 'degraded'
@@ -101,56 +109,47 @@ function createBindingD1Executor(
   }
 }
 
-/**
- * GET /api/cron/cleanup
- * Strictly read-only and diagnostic. Never mutates D1 or Vectorize.
- */
-export async function handleCleanupGet(
-  request: Request,
-  envOverride?: CloudflareEnv
-): Promise<Response> {
-  const requestId = resolveRequestId(request)
-  let isConfigured = false
-
-  try {
-    const env = await resolveCloudflareEnv(envOverride)
-    const vectorizeBinding = env.VECTORIZE ?? env.VECTOR_INDEX
-    const hasNativeBindings =
-      isValidD1Database(env.DB) && isValidVectorizeIndex(vectorizeBinding)
-    isConfigured = hasNativeBindings || hasValidRestCredentials(env)
-  } catch {
-    isConfigured = false
+async function constantTimeBearerMatch(
+  authHeader: string | null,
+  expectedSecret: string
+): Promise<boolean> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return false
   }
-
-  const responseBody: CleanupCronDiagnosticResponse = {
-    status: isConfigured ? 'ok' : 'degraded',
-    service: 'arca-cleanup-cron',
-    diagnosticOnly: true,
-    configured: isConfigured,
-    timestamp: new Date().toISOString(),
+  const candidate = authHeader.slice(7)
+  const encoder = new TextEncoder()
+  const [candidateDigest, expectedDigest] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(candidate)),
+    crypto.subtle.digest('SHA-256', encoder.encode(expectedSecret)),
+  ])
+  const a = new Uint8Array(candidateDigest)
+  const b = new Uint8Array(expectedDigest)
+  let diff = a.length ^ b.length
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i]! ^ b[i]!
   }
-
-  return Response.json(responseBody, {
-    status: 200,
-    headers: {
-      'Cache-Control': 'no-store',
-      'X-Request-Id': requestId,
-    },
-  })
+  return diff === 0
 }
 
-/**
- * POST /api/cron/cleanup
- * Authenticated, lease-protected, bounded, and idempotent orphan chunk cleanup.
- */
-export async function handleCleanupPost(
-  request: Request,
-  envOverride?: CloudflareEnv
-): Promise<Response> {
-  const startTime = Date.now()
-  const requestId = resolveRequestId(request)
+type CronAuthResult =
+  | {
+      readonly ok: true
+      readonly env: CloudflareEnv
+      readonly rateLimitDecision: RateLimitDecision
+    }
+  | {
+      readonly ok: false
+      readonly response: Response
+    }
 
-  // 1. Resolve Cloudflare environment and bindings
+async function authorizeAndRateLimitCronRequest(
+  request: Request,
+  method: 'GET' | 'POST',
+  requestId: string,
+  startTime: number,
+  envOverride?: CloudflareEnv,
+  rateLimiterOverride?: RateLimiter
+): Promise<CronAuthResult> {
   let env: CloudflareEnv | undefined
   try {
     env = await resolveCloudflareEnv(envOverride)
@@ -158,7 +157,28 @@ export async function handleCleanupPost(
     // Non-fatal; env will be undefined
   }
 
-  // 2. Mandatory CRON_SECRET Authentication: Fail closed if not configured or mismatched
+  const limiter = resolveRateLimiter(env, rateLimiterOverride)
+  const rateLimitDecision = await limiter.check(request, RATE_LIMIT_CONFIGS.cronCleanup)
+  if (!rateLimitDecision.allowed) {
+    emitStructuredLog({
+      timestamp: new Date().toISOString(),
+      requestId,
+      method,
+      route: '/api/cron/cleanup',
+      outcome: 'client_error',
+      statusCode: 429,
+      durationMs: Date.now() - startTime,
+      error: {
+        code: 'RATE_LIMITED',
+        message: `Rate limit exceeded. Retry after ${rateLimitDecision.retryAfterSeconds}s`,
+      },
+    })
+    return {
+      ok: false,
+      response: createRateLimitErrorResponse(rateLimitDecision),
+    }
+  }
+
   const envCronSecret =
     typeof env?.CRON_SECRET === 'string' && env.CRON_SECRET.trim().length > 0
       ? env.CRON_SECRET
@@ -175,7 +195,7 @@ export async function handleCleanupPost(
     emitStructuredLog({
       timestamp: new Date().toISOString(),
       requestId,
-      method: 'POST',
+      method,
       route: '/api/cron/cleanup',
       outcome: 'server_error',
       statusCode: 500,
@@ -185,21 +205,30 @@ export async function handleCleanupPost(
         message: 'Endpoint misconfigured: CRON_SECRET environment variable is required.',
       },
     })
-    return Response.json(
-      {
-        success: false,
-        error: 'Endpoint misconfigured: CRON_SECRET environment variable is required.',
-      },
-      { status: 500, headers: { 'Cache-Control': 'no-store' } }
-    )
+    return {
+      ok: false,
+      response: applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: 'Endpoint misconfigured: CRON_SECRET environment variable is required.',
+          },
+          { status: 500, headers: { 'Cache-Control': 'no-store' } }
+        ),
+        rateLimitDecision
+      ),
+    }
   }
 
-  const authHeader = request.headers.get('authorization')
-  if (!authHeader || !authHeader.startsWith('Bearer ') || authHeader.slice(7) !== cronSecret) {
+  const isAuthorized = await constantTimeBearerMatch(
+    request.headers.get('authorization'),
+    cronSecret
+  )
+  if (!isAuthorized) {
     emitStructuredLog({
       timestamp: new Date().toISOString(),
       requestId,
-      method: 'POST',
+      method,
       route: '/api/cron/cleanup',
       outcome: 'client_error',
       statusCode: 401,
@@ -209,24 +238,115 @@ export async function handleCleanupPost(
         message: 'Invalid or missing bearer authorization.',
       },
     })
-    return Response.json(
-      {
-        success: false,
-        error: 'Unauthorized: missing or invalid bearer token.',
-      },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } }
-    )
+    return {
+      ok: false,
+      response: applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: 'Unauthorized: missing or invalid bearer token.',
+          },
+          { status: 401, headers: { 'Cache-Control': 'no-store' } }
+        ),
+        rateLimitDecision
+      ),
+    }
   }
 
   if (!env) {
-    return Response.json(
-      {
-        success: false,
-        error: 'Failed to resolve Cloudflare environment.',
-      },
-      { status: 500, headers: { 'Cache-Control': 'no-store' } }
-    )
+    return {
+      ok: false,
+      response: applyRateLimitHeaders(
+        Response.json(
+          {
+            success: false,
+            error: 'Failed to resolve Cloudflare environment.',
+          },
+          { status: 500, headers: { 'Cache-Control': 'no-store' } }
+        ),
+        rateLimitDecision
+      ),
+    }
   }
+
+  return { ok: true, env, rateLimitDecision }
+}
+
+/**
+ * GET /api/cron/cleanup
+ * Authenticated, rate-limited, strictly read-only diagnostic check. Never mutates D1 or Vectorize.
+ */
+export async function handleCleanupGet(
+  request: Request,
+  envOverride?: CloudflareEnv,
+  rateLimiterOverride?: RateLimiter
+): Promise<Response> {
+  const startTime = Date.now()
+  const requestId = resolveRequestId(request)
+
+  const authCheck = await authorizeAndRateLimitCronRequest(
+    request,
+    'GET',
+    requestId,
+    startTime,
+    envOverride,
+    rateLimiterOverride
+  )
+  if (!authCheck.ok) {
+    return authCheck.response
+  }
+
+  const { env, rateLimitDecision } = authCheck
+  const vectorizeBinding = env.VECTORIZE ?? env.VECTOR_INDEX
+  const hasNativeBindings =
+    isValidD1Database(env.DB) && isValidVectorizeIndex(vectorizeBinding)
+  const isConfigured = hasNativeBindings || hasValidRestCredentials(env)
+
+  const responseBody: CleanupCronDiagnosticResponse = {
+    status: isConfigured ? 'ok' : 'degraded',
+    service: 'arca-cleanup-cron',
+    diagnosticOnly: true,
+    configured: isConfigured,
+    timestamp: new Date().toISOString(),
+  }
+
+  return applyRateLimitHeaders(
+    Response.json(responseBody, {
+      status: 200,
+      headers: {
+        'Cache-Control': 'no-store',
+        'X-Request-Id': requestId,
+      },
+    }),
+    rateLimitDecision
+  )
+}
+
+/**
+ * POST /api/cron/cleanup
+ * Authenticated, rate-limited, lease-protected, bounded, and idempotent orphan chunk cleanup.
+ */
+export async function handleCleanupPost(
+  request: Request,
+  envOverride?: CloudflareEnv,
+  rateLimiterOverride?: RateLimiter
+): Promise<Response> {
+  const startTime = Date.now()
+  const requestId = resolveRequestId(request)
+
+  const authCheck = await authorizeAndRateLimitCronRequest(
+    request,
+    'POST',
+    requestId,
+    startTime,
+    envOverride,
+    rateLimiterOverride
+  )
+  if (!authCheck.ok) {
+    return authCheck.response
+  }
+
+  const { env, rateLimitDecision } = authCheck
 
   const vectorizeBinding = env.VECTORIZE ?? env.VECTOR_INDEX
   const hasNativeBindings =
@@ -234,15 +354,18 @@ export async function handleCleanupPost(
   const hasRest = hasValidRestCredentials(env)
 
   if (!hasNativeBindings && !hasRest) {
-    return Response.json(
-      {
-        success: false,
-        prunedChunks: 0,
-        timestamp: new Date().toISOString(),
-        durationMs: Date.now() - startTime,
-        message: 'Cloudflare credentials unconfigured; automated cleanup skipped in this environment.',
-      },
-      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+    return applyRateLimitHeaders(
+      Response.json(
+        {
+          success: false,
+          prunedChunks: 0,
+          timestamp: new Date().toISOString(),
+          durationMs: Date.now() - startTime,
+          message: 'Cloudflare credentials unconfigured; automated cleanup skipped in this environment.',
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      ),
+      rateLimitDecision
     )
   }
 

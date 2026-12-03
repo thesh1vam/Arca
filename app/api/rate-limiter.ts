@@ -59,6 +59,16 @@ export const RATE_LIMIT_CONFIGS = {
     limit: 20,
     periodSeconds: 60,
   },
+  auth: {
+    route: '/api/auth',
+    limit: 25,
+    periodSeconds: 60,
+  },
+  cronCleanup: {
+    route: '/api/cron/cleanup',
+    limit: 15,
+    periodSeconds: 60,
+  },
 } as const satisfies Record<string, RateLimitConfig>
 
 /**

@@ -4,21 +4,17 @@
  * Route: /api/auth/[...all]
  *
  * Handles Google OAuth callbacks, sign-in redirects, session retrieval,
- * and sign-out requests via Better Auth.
+ * and sign-out requests via Better Auth with edge rate limiting.
  */
 
-import { getAuth } from '../../../../auth/index.ts'
+import { handleAuthRouteRequest } from './handler.ts'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request): Promise<Response> {
-  const origin = new URL(request.url).origin
-  const auth = await getAuth(undefined, origin)
-  return auth.handler(request)
+  return handleAuthRouteRequest(request)
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const origin = new URL(request.url).origin
-  const auth = await getAuth(undefined, origin)
-  return auth.handler(request)
+  return handleAuthRouteRequest(request)
 }

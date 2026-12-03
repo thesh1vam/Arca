@@ -106,17 +106,23 @@ export function createAuth(options?: CreateAuthOptions) {
 
   const database = options?.db ?? memoryAdapter({})
 
+  const isHttpsBaseUrl = baseURL.startsWith('https://')
+  const allowLocalhostOrigins = !isProduction && !isHttpsBaseUrl
+  const trustedOrigins = allowLocalhostOrigins
+    ? [
+        baseURL,
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+        'http://localhost:8787',
+        'http://127.0.0.1:8787',
+      ]
+    : [baseURL]
+
   return betterAuth({
     database,
     baseURL,
     secret,
-    trustedOrigins: [
-      baseURL,
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
-      'http://localhost:8787',
-      'http://127.0.0.1:8787',
-    ],
+    trustedOrigins,
     socialProviders: {
       google: {
         clientId: googleClientId,
@@ -125,6 +131,7 @@ export function createAuth(options?: CreateAuthOptions) {
       },
     },
     advanced: {
+      useSecureCookies: isHttpsBaseUrl,
       database: {
         validateSchema: options?.disableSchemaValidation !== false ? false : true,
       },
