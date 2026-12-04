@@ -66,11 +66,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 function getWranglerDefaults(): {
-  accountId?: string
   apiToken?: string
   d1DatabaseId?: string
 } {
-  const result: { accountId?: string; apiToken?: string; d1DatabaseId?: string } = {}
+  const result: { apiToken?: string; d1DatabaseId?: string } = {}
 
   // 1. Read d1DatabaseId from wrangler.jsonc
   try {
@@ -87,7 +86,7 @@ function getWranglerDefaults(): {
     // Non-fatal
   }
 
-  // 2. Read OAuth token from wrangler config
+  // 2. Read OAuth token from wrangler config (never embed a hardcoded account ID)
   try {
     const appData = process.env.APPDATA || (process.env.HOME ? path.join(process.env.HOME, '.config') : '')
     if (appData) {
@@ -97,7 +96,6 @@ function getWranglerDefaults(): {
         const m = content.match(/oauth_token\s*=\s*"([^"]+)"/)
         if (m?.[1]) {
           result.apiToken = m[1]
-          result.accountId = '4ac971b3753625c5d33dc597a81132e5'
         }
       }
     }
@@ -117,7 +115,7 @@ export function loadIngestionConfig(overrides?: Partial<IngestionConfig>): Inges
   const defaults = getWranglerDefaults()
 
   return {
-    accountId: overrides?.accountId ?? env.CLOUDFLARE_ACCOUNT_ID ?? defaults.accountId,
+    accountId: overrides?.accountId ?? env.CLOUDFLARE_ACCOUNT_ID,
     apiToken: overrides?.apiToken ?? env.CLOUDFLARE_API_TOKEN ?? defaults.apiToken,
     d1DatabaseId: overrides?.d1DatabaseId ?? env.CLOUDFLARE_D1_DATABASE_ID ?? defaults.d1DatabaseId,
     vectorizeIndexName:

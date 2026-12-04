@@ -127,9 +127,13 @@ export const assumptionItemSchema: z.ZodType<AssumptionItem> = z.union([
  * Validation schema for architectural scale parameters.
  */
 export const scaleParametersSchema: z.ZodType<ScaleParameters> = z.object({
-  dailyActiveUsers: z.union([z.string(), z.number()]).optional(),
-  peakThroughput: z.union([z.string(), z.number()]).optional(),
-  storageGrowth: z.string().optional(),
+  dailyActiveUsers: z
+    .union([z.string().max(100), z.number().finite().min(0).max(10_000_000_000)])
+    .optional(),
+  peakThroughput: z
+    .union([z.string().max(100), z.number().finite().min(0).max(1_000_000_000)])
+    .optional(),
+  storageGrowth: z.string().max(100).optional(),
 })
 
 /**
@@ -158,6 +162,6 @@ export const requirementsSchema: z.ZodType<Requirements> = z.object({
     .array(assumptionItemSchema)
     .max(DOMAIN_LIMITS.MAX_ASSUMPTIONS_COUNT, `Assumptions cannot exceed ${DOMAIN_LIMITS.MAX_ASSUMPTIONS_COUNT}`),
   scale: scaleParametersSchema.optional(),
-  rawInput: z.string().optional(),
-  createdAt: z.number().optional(),
+  rawInput: z.string().max(10000, 'Raw input cannot exceed 10000 characters').optional(),
+  createdAt: z.number().finite().nonnegative().optional(),
 })
