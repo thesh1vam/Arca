@@ -28,8 +28,11 @@ import { requirementsSchema } from './requirements.ts'
 
 function isSafeMetadataValue(val: unknown, depth = 1): boolean {
   if (depth > DOMAIN_LIMITS.MAX_METADATA_DEPTH) return false
-  if (val === null || typeof val === 'boolean' || typeof val === 'number') {
+  if (val === null || typeof val === 'boolean') {
     return true
+  }
+  if (typeof val === 'number') {
+    return Number.isFinite(val)
   }
   if (typeof val === 'string') {
     return val.length <= 2000
@@ -123,7 +126,10 @@ export const knownConnectionProtocolSchema: z.ZodType<KnownConnectionProtocol> =
  */
 export const customConnectionProtocolSchema: z.ZodType<CustomConnectionProtocol> = z.object({
   kind: z.literal('custom'),
-  name: z.string().min(1, 'Custom protocol name cannot be empty'),
+  name: z
+    .string()
+    .min(1, 'Custom protocol name cannot be empty')
+    .max(128, 'Custom protocol name cannot exceed 128 characters'),
 })
 
 /**
@@ -236,6 +242,6 @@ export const architectureSchema: z.ZodType<Architecture> = z.object({
   dataFlows: z.array(dataFlowSchema).max(DOMAIN_LIMITS.MAX_DATA_FLOWS_COUNT),
   risks: z.array(architectureRiskSchema).max(DOMAIN_LIMITS.MAX_RISKS_COUNT),
   citations: z.array(citationSchema).max(DOMAIN_LIMITS.MAX_CITATIONS_COUNT),
-  createdAt: z.number().optional(),
+  createdAt: z.number().finite().nonnegative().optional(),
   version: z.string().max(50).optional(),
 })
