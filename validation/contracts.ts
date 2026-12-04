@@ -26,7 +26,7 @@ import { requirementsSchema } from './requirements.ts'
  * Validation schema for architecture generation options.
  */
 export const generateArchitectureOptionsSchema: z.ZodType<GenerateArchitectureOptions> = z.object({
-  targetEnvironment: z.string().optional(),
+  targetEnvironment: z.string().max(256, 'Target environment cannot exceed 256 characters').optional(),
   primaryOptimization: z.enum(['performance', 'cost', 'simplicity', 'high-availability']).optional(),
   includeCitations: z.boolean().optional(),
 })
@@ -55,7 +55,10 @@ export const componentExplanationFocusSchema: z.ZodType<ComponentExplanationFocu
  * Validation schema for component explanation requests (POST /api/component/explain).
  */
 export const explainComponentRequestSchema: z.ZodType<ExplainComponentRequest> = z.object({
-  componentId: z.string().min(1, 'Target componentId cannot be empty'),
+  componentId: z
+    .string()
+    .min(1, 'Target componentId cannot be empty')
+    .max(128, 'Component id cannot exceed 128 characters'),
   architecture: architectureSchema,
   focus: componentExplanationFocusSchema.optional(),
   query: z.string().max(1000, 'Query cannot exceed 1000 characters').optional(),
@@ -66,10 +69,16 @@ export const explainComponentRequestSchema: z.ZodType<ExplainComponentRequest> =
  * Validation schema for component explanation responses (POST /api/component/explain).
  */
 export const explainComponentResponseSchema: z.ZodType<ExplainComponentResponse> = z.object({
-  componentId: z.string().min(1, 'Component id cannot be empty'),
-  explanation: z.string().min(1, 'Explanation content cannot be empty'),
-  citations: z.array(citationSchema),
-  relatedComponentIds: z.array(z.string()).optional(),
+  componentId: z
+    .string()
+    .min(1, 'Component id cannot be empty')
+    .max(128, 'Component id cannot exceed 128 characters'),
+  explanation: z
+    .string()
+    .min(1, 'Explanation content cannot be empty')
+    .max(32000, 'Explanation content cannot exceed 32000 characters'),
+  citations: z.array(citationSchema).max(50),
+  relatedComponentIds: z.array(z.string().max(128)).max(50).optional(),
 })
 
 /**
@@ -82,7 +91,11 @@ export const qaRequestSchema: z.ZodType<QaRequest> = z.object({
     .min(1, 'Question cannot be empty')
     .max(2000, 'Question cannot exceed 2000 characters'),
   architecture: architectureSchema,
-  selectedComponentId: z.string().nullable().optional(),
+  selectedComponentId: z
+    .string()
+    .max(128, 'Selected component id cannot exceed 128 characters')
+    .nullable()
+    .optional(),
   conversationHistory: z
     .array(qaMessageSchema)
     .max(30, 'Conversation history cannot exceed 30 messages')
@@ -93,10 +106,13 @@ export const qaRequestSchema: z.ZodType<QaRequest> = z.object({
  * Validation schema for architecture-aware Q&A responses (POST /api/qa).
  */
 export const qaResponseSchema: z.ZodType<QaResponse> = z.object({
-  answer: z.string().min(1, 'Answer content cannot be empty'),
+  answer: z
+    .string()
+    .min(1, 'Answer content cannot be empty')
+    .max(32000, 'Answer content cannot exceed 32000 characters'),
   message: qaMessageSchema,
-  citations: z.array(citationSchema),
-  referencedComponentIds: z.array(z.string()).optional(),
+  citations: z.array(citationSchema).max(50),
+  referencedComponentIds: z.array(z.string().max(128)).max(50).optional(),
 })
 
 /**
