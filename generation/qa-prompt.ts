@@ -12,6 +12,7 @@
 import type { Architecture, ArchitectureComponent } from '../domain/architecture.ts'
 import type { QaMessage } from '../domain/qa.ts'
 import type { RetrievalResult } from '../retrieval/types.ts'
+import { escapePromptBoundaryTags } from './prompt-sanitize.ts'
 import type { GenerationPrompt } from './types.ts'
 import { PromptContextOverflowError } from './types.ts'
 
@@ -95,10 +96,11 @@ export function formatConversationHistory(
 
   for (const msg of bounded) {
     const roleTag = msg.role === 'user' ? 'USER' : msg.role === 'assistant' ? 'ASSISTANT' : 'SYSTEM'
+    const sanitizedContent = escapePromptBoundaryTags(msg.content)
     const truncatedContent =
-      msg.content.length > MAX_HISTORY_MSG_CHARS
-        ? msg.content.slice(0, MAX_HISTORY_MSG_CHARS - 3) + '...'
-        : msg.content
+      sanitizedContent.length > MAX_HISTORY_MSG_CHARS
+        ? sanitizedContent.slice(0, MAX_HISTORY_MSG_CHARS - 3) + '...'
+        : sanitizedContent
     lines.push(`[${roleTag}]: ${truncatedContent}`)
   }
 
@@ -115,52 +117,54 @@ export function formatArchitectureContext(
   maxChars?: number
 ): string {
   const buildSections = (descLimit: number, ratLimit: number, includeOtherRationales: boolean) => {
+    const esc = escapePromptBoundaryTags
     const sections: string[] = []
 
     // Title and System Overview
-    sections.push(`### System Overview: ${architecture.title}`)
+    sections.push(`### System Overview: ${esc(architecture.title)}`)
     if (architecture.summary) {
-      sections.push(`Summary: ${architecture.summary}`)
+      sections.push(`Summary: ${esc(architecture.summary)}`)
     }
     if (architecture.requirements.description) {
-      sections.push(`Requirements Description: ${architecture.requirements.description}`)
+      sections.push(`Requirements Description: ${esc(architecture.requirements.description)}`)
     }
 
     // Functional & Non-Functional Requirements
     if (architecture.requirements.functionalRequirements.length > 0) {
       sections.push('Functional Requirements:')
       for (const fn of architecture.requirements.functionalRequirements) {
-        const priorityLabel = (fn.priority ?? 'must-have').toUpperCase()
-        sections.push(`- [${priorityLabel}] ${fn.description}`)
+        const priorityLabel = esc((fn.priority ?? 'must-have').toUpperCase())
+        sections.push(`- [${priorityLabel}] ${esc(fn.description)}`)
       }
     }
     if (architecture.requirements.nonFunctionalRequirements.length > 0) {
       sections.push('Non-Functional Requirements:')
       for (const nfn of architecture.requirements.nonFunctionalRequirements) {
-        sections.push(`- [${nfn.category.toUpperCase()}] ${nfn.description}`)
+        sections.push(`- [${esc(nfn.category.toUpperCase())}] ${esc(nfn.description)}`)
       }
     }
     if (architecture.requirements.constraints.length > 0) {
       sections.push('Constraints:')
       for (const c of architecture.requirements.constraints) {
-        sections.push(`- ${c}`)
+        const text = typeof c === 'string' ? c : c.description
+        sections.push(`- ${esc(text)}`)
       }
     }
 
     // Selected Component Highlight (if active, always prioritized)
     if (selectedComponent) {
-      sections.push(`### Active Selected Component Focus: ${selectedComponent.name} (${selectedComponent.id})`)
-      sections.push(`- Type: ${selectedComponent.type}`)
-      sections.push(`- Description: ${selectedComponent.description}`)
+      sections.push(`### Active Selected Component Focus: ${esc(selectedComponent.name)} (${esc(selectedComponent.id)})`)
+      sections.push(`- Type: ${esc(selectedComponent.type)}`)
+      sections.push(`- Description: ${esc(selectedComponent.description)}`)
       if (selectedComponent.rationale) {
-        sections.push(`- Selection Rationale: ${selectedComponent.rationale}`)
+        sections.push(`- Selection Rationale: ${esc(selectedComponent.rationale)}`)
       }
       if (selectedComponent.tradeOffs && selectedComponent.tradeOffs.length > 0) {
-        sections.push(`- Trade-offs: ${selectedComponent.tradeOffs.join('; ')}`)
+        sections.push(`- Trade-offs: ${selectedComponent.tradeOffs.map((t) => esc(t)).join('; ')}`)
       }
       if (selectedComponent.alternatives && selectedComponent.alternatives.length > 0) {
         sections.push(
-          `- Evaluated Alternatives: ${selectedComponent.alternatives.map((a) => `${a.name} (${a.rationale || 'evaluated'})`).join('; ')}`
+          `- Evaluated Alternatives: ${selectedComponent.alternatives.map((a) => `${esc(a.name)} (${esc(a.rationale || 'evaluated')})`).join('; ')}`
         )
       }
     }
@@ -184,22 +188,24 @@ export function formatArchitectureContext(
 
       let desc = ''
       if (currentDescLimit > 0) {
+        const safeDesc = esc(comp.description)
         desc =
-          comp.description.length > currentDescLimit
-            ? (currentDescLimit > 3 ? comp.description.slice(0, currentDescLimit - 3) + '...' : comp.description.slice(0, currentDescLimit))
-            : comp.description
+          safeDesc.length > currentDescLimit
+            ? (currentDescLimit > 3 ? safeDesc.slice(0, currentDescLimit - 3) + '...' : safeDesc.slice(0, currentDescLimit))
+            : safeDesc
       }
 
       const descSuffix = desc ? `: ${desc}` : ''
       sections.push(
-        `- Component "${comp.name}" (ID: ${comp.id}, Type: ${comp.type})${isSelected ? ' [ACTIVE SELECTION]' : ''}${descSuffix}`
+        `- Component "${esc(comp.name)}" (ID: ${esc(comp.id)}, Type: ${esc(comp.type)})${isSelected ? ' [ACTIVE SELECTION]' : ''}${descSuffix}`
       )
 
       if (currentRatLimit > 0 && comp.rationale && (isSelected || isNeighbor || includeOtherRationales)) {
+        const safeRat = esc(comp.rationale)
         const rat =
-          comp.rationale.length > currentRatLimit
-            ? (currentRatLimit > 3 ? comp.rationale.slice(0, currentRatLimit - 3) + '...' : comp.rationale.slice(0, currentRatLimit))
-            : comp.rationale
+          safeRat.length > currentRatLimit
+            ? (currentRatLimit > 3 ? safeRat.slice(0, currentRatLimit - 3) + '...' : safeRat.slice(0, currentRatLimit))
+            : safeRat
         if (rat) {
           sections.push(`  Rationale: ${rat}`)
         }
@@ -212,11 +218,11 @@ export function formatArchitectureContext(
       sections.push('- No explicit network connections declared.')
     } else {
       for (const conn of architecture.connections) {
-        const src = architecture.components.find((c) => c.id === conn.sourceComponentId)?.name ?? conn.sourceComponentId
-        const tgt = architecture.components.find((c) => c.id === conn.targetComponentId)?.name ?? conn.targetComponentId
-        const proto = typeof conn.protocol === 'object' ? conn.protocol.name : conn.protocol ?? 'standard'
+        const src = esc(architecture.components.find((c) => c.id === conn.sourceComponentId)?.name ?? conn.sourceComponentId)
+        const tgt = esc(architecture.components.find((c) => c.id === conn.targetComponentId)?.name ?? conn.targetComponentId)
+        const proto = esc(typeof conn.protocol === 'object' ? conn.protocol.name : conn.protocol ?? 'standard')
         const asyncTag = conn.isAsync ? ' [Async]' : ''
-        const desc = conn.description ? ` (${conn.description})` : ''
+        const desc = conn.description ? ` (${esc(conn.description)})` : ''
         sections.push(`- ${src} ──[${proto.toUpperCase()}${asyncTag}]──> ${tgt}${desc}`)
       }
     }
@@ -226,7 +232,7 @@ export function formatArchitectureContext(
       sections.push('### Declared Architecture Risks & Failure Modes:')
       for (const risk of architecture.risks.slice(0, 10)) {
         sections.push(
-          `- [${risk.severity.toUpperCase()} / ${risk.category}] ${risk.title}: ${risk.description}${risk.mitigation ? ` (Mitigation: ${risk.mitigation})` : ''}`
+          `- [${esc(risk.severity.toUpperCase())} / ${esc(risk.category)}] ${esc(risk.title)}: ${esc(risk.description)}${risk.mitigation ? ` (Mitigation: ${esc(risk.mitigation)})` : ''}`
         )
       }
     }
@@ -266,11 +272,11 @@ export function formatRetrievalEvidence(result?: RetrievalResult): string {
 
   const sections: string[] = ['### Retrieved Engineering Literature Evidence:']
   for (const chunk of result.chunks) {
-    const citeId = chunk.citation?.id ?? chunk.chunkId
-    const title = chunk.sourceTitle ?? chunk.sourceId
-    const publisher = chunk.publisher ? ` (${chunk.publisher})` : ''
+    const citeId = escapePromptBoundaryTags(chunk.citation?.id ?? chunk.chunkId)
+    const title = escapePromptBoundaryTags(chunk.sourceTitle ?? chunk.sourceId)
+    const publisher = chunk.publisher ? ` (${escapePromptBoundaryTags(chunk.publisher)})` : ''
     sections.push(
-      `--- [CITE_ID: ${citeId}] Source: "${title}"${publisher} ---\nExcerpt: ${chunk.content.trim()}`
+      `--- [CITE_ID: ${citeId}] Source: "${title}"${publisher} ---\nExcerpt: ${escapePromptBoundaryTags(chunk.content.trim())}`
     )
   }
 
@@ -350,7 +356,7 @@ Do NOT wrap the JSON in Markdown code fences. Return raw JSON.
   // 1. Calculate maximum characters available for userPrompt to ensure total prompt <= 24,000
   const maxUserPromptChars = Math.max(0, MAX_TOTAL_PROMPT_BUDGET_CHARS - systemPrompt.length - 50)
 
-  const questionSection = `### CURRENT USER QUESTION\n${question.trim()}`
+  const questionSection = `### CURRENT USER QUESTION\n${escapePromptBoundaryTags(question.trim())}`
   const instructionsFooter = `\nRespond with the required JSON object containing "answer", "citedIds", and "referencedComponentIds".`
 
   // 2. Check whether mandatory context alone fits within MAX_TOTAL_PROMPT_BUDGET_CHARS
@@ -376,7 +382,7 @@ Do NOT wrap the JSON in Markdown code fences. Return raw JSON.
   }
 
   // 3. Compute architecture budget and format architecture context
-  const mandatoryReserved = questionSection.length + instructionsFooter.length + 100
+  const mandatoryReserved = questionSection.length + instructionsFooter.length + 180
   const availableForArch = Math.max(0, maxUserPromptChars - mandatoryReserved)
   let archSection = `### ARCHITECTURE SPECIFICATION\n${formatArchitectureContext(architecture, selectedComponent, availableForArch)}`
 
@@ -393,10 +399,10 @@ Do NOT wrap the JSON in Markdown code fences. Return raw JSON.
     const evidenceLines: string[] = ['### Retrieved Engineering Literature Evidence:']
     let currentEvidenceLength = 0
     for (const chunk of retrievalResult.chunks) {
-      const citeId = chunk.citation?.id ?? chunk.chunkId
-      const title = chunk.sourceTitle ?? chunk.sourceId
-      const publisher = chunk.publisher ? ` (${chunk.publisher})` : ''
-      const entry = `--- [CITE_ID: ${citeId}] Source: "${title}"${publisher} ---\nExcerpt: ${chunk.content.trim()}`
+      const citeId = escapePromptBoundaryTags(chunk.citation?.id ?? chunk.chunkId)
+      const title = escapePromptBoundaryTags(chunk.sourceTitle ?? chunk.sourceId)
+      const publisher = chunk.publisher ? ` (${escapePromptBoundaryTags(chunk.publisher)})` : ''
+      const entry = `--- [CITE_ID: ${citeId}] Source: "${title}"${publisher} ---\nExcerpt: ${escapePromptBoundaryTags(chunk.content.trim())}`
       if (currentEvidenceLength + entry.length > maxEvidenceChars && evidenceLines.length > 1) {
         break
       }
@@ -431,7 +437,7 @@ Do NOT wrap the JSON in Markdown code fences. Return raw JSON.
   }
 
   const assembleUserPrompt = (arch: string, hist: string, ev: string, q: string, foot: string) =>
-    `<architecture_specification>\n${arch}\n</architecture_specification>\n\n${hist}\n\n<retrieved_evidence>\n${ev}\n</retrieved_evidence>\n\n<user_question>\n${q}\n</user_question>\n${foot}`
+    `<architecture_specification>\n${arch}\n</architecture_specification>\n\n<conversation_history>\n${hist}\n</conversation_history>\n\n<retrieved_evidence>\n${ev}\n</retrieved_evidence>\n\n<user_question>\n${q}\n</user_question>\n${foot}`
 
   let userPrompt = assembleUserPrompt(archSection, historySection, evidenceSection, questionSection, instructionsFooter)
 

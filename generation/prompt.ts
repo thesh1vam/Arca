@@ -8,6 +8,7 @@
 import type { GenerateArchitectureOptions } from '../contracts/architecture.ts'
 import type { Requirements } from '../domain/requirements.ts'
 import type { RetrievalResult } from '../retrieval/types.ts'
+import { escapePromptBoundaryTags } from './prompt-sanitize.ts'
 import type { GenerationPrompt } from './types.ts'
 
 export const SYSTEM_ARCHITECT_PROMPT = `You are Arca's principal distributed systems architect.
@@ -49,18 +50,21 @@ export function buildArchitecturePrompt(
   retrievalResult: RetrievalResult,
   options?: GenerateArchitectureOptions
 ): GenerationPrompt {
+  const esc = escapePromptBoundaryTags
   const parts: string[] = []
 
   // 1. System Requirements Section (untrusted user input boundary)
   parts.push(`=== SYSTEM REQUIREMENTS ===`)
   parts.push(`<user_requirements>`)
-  parts.push(`System Name: ${requirements.systemName}`)
-  parts.push(`Description: ${requirements.description}`)
+  parts.push(`System Name: ${esc(requirements.systemName)}`)
+  parts.push(`Description: ${esc(requirements.description)}`)
 
   if (requirements.functionalRequirements.length > 0) {
     parts.push(`Functional Requirements:`)
     for (const req of requirements.functionalRequirements) {
-      parts.push(`- [${req.id}] ${req.description}${req.priority ? ` (Priority: ${req.priority})` : ''}`)
+      parts.push(
+        `- [${esc(req.id)}] ${esc(req.description)}${req.priority ? ` (Priority: ${esc(req.priority)})` : ''}`
+      )
     }
   }
 
@@ -68,7 +72,7 @@ export function buildArchitecturePrompt(
     parts.push(`Non-Functional Requirements:`)
     for (const req of requirements.nonFunctionalRequirements) {
       parts.push(
-        `- [${req.id}] (${req.category}) ${req.description}${req.target ? ` [Target: ${req.target}]` : ''}`
+        `- [${esc(req.id)}] (${esc(req.category)}) ${esc(req.description)}${req.target ? ` [Target: ${esc(req.target)}]` : ''}`
       )
     }
   }
@@ -76,7 +80,9 @@ export function buildArchitecturePrompt(
   if (requirements.constraints.length > 0) {
     parts.push(`Engineering Constraints:`)
     for (const con of requirements.constraints) {
-      parts.push(`- [${con.id}] ${con.description}${con.category ? ` (${con.category})` : ''}`)
+      parts.push(
+        `- [${esc(con.id)}] ${esc(con.description)}${con.category ? ` (${esc(con.category)})` : ''}`
+      )
     }
   }
 
@@ -84,8 +90,31 @@ export function buildArchitecturePrompt(
     parts.push(`Initial User Assumptions:`)
     for (const assumption of requirements.assumptions) {
       const desc = typeof assumption === 'string' ? assumption : assumption.description
-      parts.push(`- ${desc}`)
+      parts.push(`- ${esc(desc)}`)
     }
+  }
+
+  if (requirements.scale) {
+    const scaleLines: string[] = []
+    if (requirements.scale.dailyActiveUsers !== undefined) {
+      scaleLines.push(`Daily Active Users: ${esc(String(requirements.scale.dailyActiveUsers))}`)
+    }
+    if (requirements.scale.peakThroughput !== undefined) {
+      scaleLines.push(`Peak Throughput: ${esc(String(requirements.scale.peakThroughput))}`)
+    }
+    if (requirements.scale.storageGrowth !== undefined) {
+      scaleLines.push(`Storage Growth: ${esc(requirements.scale.storageGrowth)}`)
+    }
+    if (scaleLines.length > 0) {
+      parts.push(`Scale Parameters:`)
+      for (const line of scaleLines) {
+        parts.push(`- ${line}`)
+      }
+    }
+  }
+
+  if (requirements.rawInput?.trim()) {
+    parts.push(`Raw Requirements Input: ${esc(requirements.rawInput.trim())}`)
   }
   parts.push(`</user_requirements>`)
 
@@ -93,10 +122,10 @@ export function buildArchitecturePrompt(
   if (options) {
     parts.push(`\n=== DESIGN DIRECTIVES ===`)
     if (options.targetEnvironment) {
-      parts.push(`Target Environment: ${options.targetEnvironment}`)
+      parts.push(`Target Environment: ${esc(options.targetEnvironment)}`)
     }
     if (options.primaryOptimization) {
-      parts.push(`Primary Optimization Goal: ${options.primaryOptimization}`)
+      parts.push(`Primary Optimization Goal: ${esc(options.primaryOptimization)}`)
     }
   }
 
@@ -110,20 +139,23 @@ export function buildArchitecturePrompt(
       const chunk = retrievalResult.chunks[i]
       if (!chunk) continue
       parts.push(`--- Evidence Item ${i + 1} ---`)
-      parts.push(`Chunk ID: ${chunk.chunkId}`)
-      parts.push(`Source: ${chunk.sourceTitle} (${chunk.sourceType})`)
-      parts.push(`Section: ${chunk.sectionTitle}`)
-      parts.push(`Content: ${chunk.content}`)
+      parts.push(`Chunk ID: ${esc(chunk.chunkId)}`)
+      parts.push(`Source: ${esc(chunk.sourceTitle)} (${esc(chunk.sourceType)})`)
+      parts.push(`Section: ${esc(chunk.sectionTitle ?? '')}`)
+      parts.push(`Content: ${esc(chunk.content)}`)
     }
   }
   parts.push(`</retrieved_evidence>`)
+
+  const safeExampleId = esc(requirements.id).replace(/["\r\n]/g, ' ')
+  const safeExampleTitle = esc(requirements.systemName).replace(/["\r\n]/g, ' ')
 
   // 4. Required JSON Output Structure
   parts.push(`\n=== REQUIRED JSON OUTPUT STRUCTURE ===
 Generate a JSON object matching this exact structure:
 {
-  "id": "arch-${requirements.id}",
-  "title": "${requirements.systemName} Architecture",
+  "id": "arch-${safeExampleId}",
+  "title": "${safeExampleTitle} Architecture",
   "summary": "<Executive summary of the design>",
   "assumptions": [
     "<Assumption 1>",
@@ -209,7 +241,7 @@ export function buildSelfConnectionCorrectionPrompt(
   const invalidList = selfConnections
     .map(
       (c) =>
-        `- Connection "${c.id}" is an invalid self-connection on component "${c.componentId}" (sourceComponentId === targetComponentId).`
+        `- Connection "${escapePromptBoundaryTags(c.id)}" is an invalid self-connection on component "${escapePromptBoundaryTags(c.componentId)}" (sourceComponentId === targetComponentId).`
     )
     .join('\n')
 
@@ -250,7 +282,7 @@ export function buildGenerationCorrectionPrompt(
 
 === CRITICAL REGENERATION DIRECTIVE: FIX PREVIOUS ERRORS ===
 Your previous generation attempt was REJECTED due to the following failure:
-${errorReason}
+${escapePromptBoundaryTags(errorReason)}
 
 MANDATORY INSTRUCTIONS FOR REGENERATION:
 1. OUTPUT FORMAT: Output ONLY valid, raw JSON matching the required architecture schema. Do NOT include markdown code fences (\`\`\`json), trailing text, or conversational commentary.
