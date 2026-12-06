@@ -88,11 +88,16 @@ Arca supports two operational execution environments:
 2. **Local Node.js Development (`npm run dev`)**:
    - `next dev` runs on a Node.js process.
    - To interact with Cloudflare services during local Node development without full `workerd` emulation, set your Cloudflare credentials in `.env.local` (server-side only, never prefixed with `NEXT_PUBLIC_`):
-     ```bash
+     ```env
      CLOUDFLARE_ACCOUNT_ID="your-cloudflare-account-id"
      CLOUDFLARE_API_TOKEN="your-cloudflare-api-token"
-     CLOUDFLARE_VECTORIZE_INDEX="arca-knowledge-base" # optional, defaults to arca-knowledge-base
-     CLOUDFLARE_D1_DATABASE_ID="your-d1-database-id"   # optional, defaults to DB database_id
+     CLOUDFLARE_VECTORIZE_INDEX_NAME="arca-knowledge-base" # optional, defaults to arca-knowledge-base
+     CLOUDFLARE_D1_DATABASE_ID="your-d1-database-id"        # optional, defaults to wrangler.jsonc DB id
+     BETTER_AUTH_SECRET="replace-with-32+-char-random-secret"
+     BETTER_AUTH_URL="http://localhost:3000"
+     GOOGLE_CLIENT_ID="your-google-oauth-client-id"
+     GOOGLE_CLIENT_SECRET="your-google-oauth-client-secret"
+     CRON_SECRET="replace-with-64-char-hex-secret"
      ```
    - If bindings and credentials are both absent, endpoints fail fast with a controlled `503 SERVICE_UNAVAILABLE` diagnostic explaining exactly which binding or environment variable is missing.
 
