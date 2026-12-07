@@ -26,8 +26,10 @@ function createCompliantMockFetch(
   cronSecret: string,
   overrides?: {
     qaStatus?: number
+    oversizedQaStatus?: number
     oauthRedirectUri?: string
     cronAuthorizedError?: Error
+    omitSecurityHeader?: string
   }
 ): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -36,6 +38,20 @@ function createCompliantMockFetch(
     const headers = new Headers(init?.headers)
 
     if (url.pathname === '/api/health' && method === 'GET') {
+      const responseHeaders = new Headers({
+        'Cache-Control': 'no-store',
+        'X-Request-Id': 'smoke-req-123',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+        'Content-Security-Policy':
+          "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+      })
+      if (overrides?.omitSecurityHeader) {
+        responseHeaders.delete(overrides.omitSecurityHeader)
+      }
       return Response.json(
         {
           status: 'ok',
@@ -45,10 +61,7 @@ function createCompliantMockFetch(
         },
         {
           status: 200,
-          headers: {
-            'Cache-Control': 'no-store',
-            'X-Request-Id': 'smoke-req-123',
-          },
+          headers: responseHeaders,
         }
       )
     }
@@ -66,11 +79,21 @@ function createCompliantMockFetch(
         url.pathname === '/api/qa') &&
       method === 'POST'
     ) {
-      if (url.pathname === '/api/qa' && overrides?.qaStatus !== undefined) {
-        return Response.json(
-          { success: overrides.qaStatus === 200, error: { code: 'INTERNAL_ERROR' } },
-          { status: overrides.qaStatus }
-        )
+      if (url.pathname === '/api/qa') {
+        const rawBody = typeof init?.body === 'string' ? init.body : ''
+        const isOversized = rawBody.length > 5000
+        if (isOversized && overrides?.oversizedQaStatus !== undefined) {
+          return Response.json(
+            { success: false, error: { code: 'INTERNAL_ERROR' } },
+            { status: overrides.oversizedQaStatus }
+          )
+        }
+        if (!isOversized && overrides?.qaStatus !== undefined) {
+          return Response.json(
+            { success: overrides.qaStatus === 200, error: { code: 'INTERNAL_ERROR' } },
+            { status: overrides.qaStatus }
+          )
+        }
       }
       return Response.json(
         {
@@ -146,7 +169,7 @@ test('runProductionSmokeSuite passes all checks with compliant mock responses an
 
   assert.equal(result.passed, true)
   assert.equal(result.baseUrl, baseUrl)
-  assert.equal(result.checks.length, 10)
+  assert.equal(result.checks.length, 12)
   assert.ok(result.checks.every((c) => c.passed))
 
   const serialized = JSON.stringify(result)
@@ -202,6 +225,44 @@ test('runProductionSmokeSuite redacts CRON_SECRET if an exception message contai
   const serialized = JSON.stringify(result)
   assert.equal(serialized.includes(secret), false, 'Thrown error details must redact CRON_SECRET')
   assert.ok(serialized.includes('[REDACTED]'))
+})
+
+test('runProductionSmokeSuite detects missing edge HTTP security headers', async () => {
+  const baseUrl = 'https://arca.example.workers.dev'
+  const secret = 'smoke-test-super-secret-token-xyz'
+
+  for (const headerName of [
+    'Content-Security-Policy',
+    'X-Frame-Options',
+    'X-Content-Type-Options',
+    'Strict-Transport-Security',
+  ]) {
+    const result = await runProductionSmokeSuite({
+      baseUrl,
+      cronSecret: secret,
+      fetchFn: createCompliantMockFetch(baseUrl, secret, { omitSecurityHeader: headerName }),
+    })
+
+    assert.equal(result.passed, false, `Missing ${headerName} must fail smoke suite`)
+    const failed = result.checks.filter((c) => !c.passed)
+    assert.equal(failed.length, 1)
+    assert.equal(failed[0]?.name, 'Edge HTTP security headers (GET /api/health)')
+  }
+})
+
+test('runProductionSmokeSuite detects unhandled HTTP 500 on oversized QA payload', async () => {
+  const baseUrl = 'https://arca.example.workers.dev'
+  const secret = 'smoke-test-super-secret-token-xyz'
+  const result = await runProductionSmokeSuite({
+    baseUrl,
+    cronSecret: secret,
+    fetchFn: createCompliantMockFetch(baseUrl, secret, { oversizedQaStatus: 500 }),
+  })
+
+  assert.equal(result.passed, false)
+  const failed = result.checks.filter((c) => !c.passed)
+  assert.equal(failed.length, 1)
+  assert.equal(failed[0]?.name, 'POST /api/qa (oversized payload fail-closed)')
 })
 
 test('parseSmokeArgs and package.json smoke:prod configuration', () => {

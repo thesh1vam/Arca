@@ -104,6 +104,51 @@ async function safeReadJson(res: Response): Promise<unknown> {
   }
 }
 
+function verifyEdgeSecurityHeaders(headers: Headers, baseUrl: string): string {
+  const xContentType = headers.get('x-content-type-options')
+  if (!xContentType || xContentType.trim().toLowerCase() !== 'nosniff') {
+    throw new Error(`Expected X-Content-Type-Options 'nosniff', got '${xContentType ?? 'missing'}'`)
+  }
+
+  const xFrame = headers.get('x-frame-options')
+  if (!xFrame || xFrame.trim().toUpperCase() !== 'DENY') {
+    throw new Error(`Expected X-Frame-Options 'DENY', got '${xFrame ?? 'missing'}'`)
+  }
+
+  const referrerPolicy = headers.get('referrer-policy')
+  if (
+    !referrerPolicy ||
+    referrerPolicy.trim().toLowerCase() !== 'strict-origin-when-cross-origin'
+  ) {
+    throw new Error(
+      `Expected Referrer-Policy 'strict-origin-when-cross-origin', got '${referrerPolicy ?? 'missing'}'`
+    )
+  }
+
+  const permissionsPolicy = headers.get('permissions-policy') ?? ''
+  for (const directive of ['camera=()', 'microphone=()', 'geolocation=()']) {
+    if (!permissionsPolicy.includes(directive)) {
+      throw new Error(`Permissions-Policy missing directive '${directive}'`)
+    }
+  }
+
+  const csp = headers.get('content-security-policy') ?? ''
+  if (!csp.includes("default-src 'self'") || !csp.includes("frame-ancestors 'none'")) {
+    throw new Error(
+      `Content-Security-Policy must include default-src 'self' and frame-ancestors 'none'`
+    )
+  }
+
+  if (baseUrl.startsWith('https://')) {
+    const hsts = headers.get('strict-transport-security')
+    if (!hsts || !hsts.toLowerCase().includes('max-age=')) {
+      throw new Error(`Expected Strict-Transport-Security on HTTPS origin, got '${hsts ?? 'missing'}'`)
+    }
+  }
+
+  return 'nosniff, DENY, CSP, Referrer-Policy, Permissions-Policy' + (baseUrl.startsWith('https://') ? ', HSTS' : '')
+}
+
 export async function runProductionSmokeSuite(
   options: SmokeSuiteOptions = {}
 ): Promise<SmokeSuiteResult> {
@@ -129,9 +174,11 @@ export async function runProductionSmokeSuite(
     }
   }
 
-  // 1. Public Health & Security Headers (GET /api/health)
+  // 1a. Public Health & Telemetry Headers (GET /api/health)
+  let healthHeaders: Headers | undefined
   await runCheck('GET /api/health', async () => {
     const res = await fetchFn(`${baseUrl}/api/health`)
+    healthHeaders = res.headers
     if (res.status !== 200) {
       throw new Error(`Expected HTTP 200, got ${res.status}`)
     }
@@ -157,6 +204,12 @@ export async function runProductionSmokeSuite(
       )
     }
     return `HTTP 200, status=ok, d1/vectorize/ai=available, X-Request-Id=${requestId}`
+  })
+
+  // 1b. Edge HTTP Security Headers (GET /api/health)
+  await runCheck('Edge HTTP security headers (GET /api/health)', async () => {
+    const headersToCheck = healthHeaders ?? (await fetchFn(`${baseUrl}/api/health`)).headers
+    return verifyEdgeSecurityHeaders(headersToCheck, baseUrl)
   })
 
   // 2a. Auth Session Check (GET /api/auth/get-session)
@@ -193,6 +246,23 @@ export async function runProductionSmokeSuite(
       return 'HTTP 401 UNAUTHORIZED'
     })
   }
+
+  // 2c. Input Bounds / Oversized Payload Fail-Closed Gate (POST /api/qa)
+  await runCheck('POST /api/qa (oversized payload fail-closed)', async () => {
+    const oversizedPayload = JSON.stringify({
+      question: 'q'.repeat(12_000),
+      architecture: {},
+    })
+    const res = await fetchFn(`${baseUrl}/api/qa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: oversizedPayload,
+    })
+    if (res.status !== 400 && res.status !== 401 && res.status !== 413) {
+      throw new Error(`Expected HTTP 400, 401, or 413 fail-closed status, got ${res.status}`)
+    }
+    return `HTTP ${res.status} fail-closed`
+  })
 
   // 3a. Cron Diagnostic Fail-Closed Auth (GET /api/cron/cleanup without valid secret)
   await runCheck('GET /api/cron/cleanup (unauthenticated)', async () => {
