@@ -3,7 +3,7 @@
  *
  * Usage:
  *   npm run smoke:prod
- *   node --experimental-strip-types scripts/smoke-test.ts [--url https://arca.mrextradummy.workers.dev]
+ *   node --experimental-strip-types scripts/smoke-test.ts [--url https://arca.usearca.workers.dev]
  *
  * Executes non-destructive HTTP verification checks against a deployed Arca
  * Cloudflare Worker without logging secret values.
@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-export const DEFAULT_SMOKE_URL = 'https://arca.mrextradummy.workers.dev'
+export const DEFAULT_SMOKE_URL = 'https://arca.usearca.workers.dev'
 
 export interface SmokeCheckResult {
   readonly name: string
